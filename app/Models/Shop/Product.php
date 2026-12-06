@@ -554,6 +554,10 @@ class Product extends Model implements HasMedia
             'ingredients',
             'unit:id,code,name',
             'children' => function ($query) {
+                if (config('project.name') === '3piroga') {
+                    $query->active();
+                }
+
                 $query->select([
                     'id',
                     'sku',
@@ -603,6 +607,10 @@ class Product extends Model implements HasMedia
             'ingredients',
             'unit:id,code,name',
             'children' => function ($query) {
+                if (config('project.name') === '3piroga') {
+                    $query->active();
+                }
+
                 $query->select([
                     'id',
                     'sku',

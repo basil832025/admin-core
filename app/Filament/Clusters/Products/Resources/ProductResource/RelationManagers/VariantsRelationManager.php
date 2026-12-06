@@ -291,6 +291,10 @@ class VariantsRelationManager extends RelationManager
                             : $title;
 
                     }),
+                Tables\Columns\ToggleColumn::make('in_stock')
+                    ->label(__('product.columns.in_stock'))
+                    ->visible(fn (): bool => config('project.name') === '3piroga')
+                    ->disabled(fn (Product $record): bool => config('project.name') !== '3piroga' || $record->parent_id === null || $this->isReadOnly() || ! $this->canEdit($record)),
                // Tables\Columns\TextColumn::make('price')->label('Цена')->numeric(2),
                 TextInputColumn::make('price')
                     ->type('number')

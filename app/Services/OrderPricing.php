@@ -520,12 +520,22 @@ class OrderPricing
         ?Carbon $moment = null
     ): float
     {
+        $programMap = $this->buildSelectedPromoDiscountMap($order, $selection, $moment);
+        $programTotal = $this->currentSelectedPromoAdjustmentAmount($order, $selection);
+        if ($programTotal <= 0) {
+            $programTotal = array_sum($programMap);
+        }
+
+        if (! $promo->meetsMinimum($order, $programTotal)
+            || (config('project.name') === '3piroga' && ! empty($promo->rules['exclude_program_discount']) && $programTotal > 0)) {
+            return 0.0;
+        }
+
         $couponMap = $promo->calculateDiscountMapForOrder($order);
         if ($couponMap === []) {
             return 0.0;
         }
 
-        $programMap = $this->buildSelectedPromoDiscountMap($order, $selection, $moment);
         $extra = 0.0;
 
         foreach ($couponMap as $key => $couponAmount) {
@@ -534,14 +544,17 @@ class OrderPricing
         }
 
         $couponTotal = array_sum($couponMap);
-        $programTotal = $this->currentSelectedPromoAdjustmentAmount($order, $selection);
-        if ($programTotal <= 0) {
-            $programTotal = array_sum($programMap);
-        }
-
         $extra = max($extra, $couponTotal - $programTotal);
 
         return $extra > 0 ? -round($extra, 2) : 0.0;
+    }
+
+    public function selectedPromoDiscount(Order $order, ?string $selection, ?Carbon $moment = null): float
+    {
+        return max(
+            $this->currentSelectedPromoAdjustmentAmount($order, $selection),
+            array_sum($this->buildSelectedPromoDiscountMap($order, $selection, $moment))
+        );
     }
 
     private function currentSelectedPromoAdjustmentAmount(Order $order, ?string $selection): float

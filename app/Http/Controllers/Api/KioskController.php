@@ -9,6 +9,7 @@ use App\Models\Shop\OrderItem;
 use App\Models\Shop\Product;
 use App\Models\Shop\ProductCategory;
 use App\Models\Shop\ProductCharacteristicValue;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -21,12 +22,15 @@ class KioskController extends Controller
     public function categories(Request $request): JsonResponse
     {
         $locale = $this->resolveLocale($request);
+        $mainSite = config('project.name') === '3piroga' && $request->query('catalog') === 'main';
 
         $categories = ProductCategory::query()
             ->where('is_visible', true)
+            ->when($mainSite, fn (Builder $query) => $query->where('slug', 'not like', 'src-%'))
             ->where('slug', 'not like', self::EXCLUDED_CATEGORY_SLUG_PREFIX.'%')
-            ->whereHas('products', function ($query): void {
+            ->whereHas('products', function ($query) use ($mainSite): void {
                 $query->whereNull('parent_id')
+                    ->when($mainSite, fn (Builder $query) => $this->mainSiteProducts($query))
                     ->where('in_stock', true)
                     ->whereHas('mainCategory', function ($categoryQuery): void {
                         $categoryQuery->where('slug', 'not like', self::EXCLUDED_CATEGORY_SLUG_PREFIX.'%');
@@ -46,6 +50,7 @@ class KioskController extends Controller
 
         return response()->json([
             'ok' => true,
+            ...($mainSite ? ['catalog' => 'main'] : []),
             'categories' => $categories,
         ]);
     }
@@ -53,15 +58,22 @@ class KioskController extends Controller
     public function products(Request $request): JsonResponse
     {
         $locale = $this->resolveLocale($request);
+        $mainSite = config('project.name') === '3piroga' && $request->query('catalog') === 'main';
+        $includeVariants = $mainSite && $request->boolean('include_variants');
         $categoryId = (int) $request->integer('category_id', 0);
         $search = trim((string) $request->query('q', ''));
 
         $productModels = Product::query()
             ->select(['id', 'title', 'short_name', 'description', 'price', 'main_image', 'category_id', 'sort'])
+            ->when($mainSite, fn (Builder $query) => $query->with('ingredients'))
             ->whereNull('parent_id')
+            ->when($mainSite, fn (Builder $query) => $this->mainSiteProducts($query))
             ->where('in_stock', true)
-            ->whereHas('mainCategory', function ($query): void {
-                $query->where('slug', 'not like', self::EXCLUDED_CATEGORY_SLUG_PREFIX.'%');
+            ->whereHas('mainCategory', function ($query) use ($mainSite): void {
+                $query->where('slug', 'not like', $mainSite ? 'src-%' : self::EXCLUDED_CATEGORY_SLUG_PREFIX.'%');
+                if ($mainSite) {
+                    $query->where('is_visible', true);
+                }
             })
             ->when($categoryId > 0, fn ($query) => $query->where('category_id', $categoryId))
             ->when($search !== '', function ($query) use ($search, $locale): void {
@@ -79,14 +91,20 @@ class KioskController extends Controller
             ->limit(300)
             ->get();
 
+        $variants = $includeVariants
+            ? $this->mainSiteProducts(Product::query())->whereIn('parent_id', $productModels->pluck('id'))
+                ->orderByRaw('CASE WHEN variant_display_sort IS NULL THEN 1 ELSE 0 END')
+                ->orderBy('variant_display_sort')->orderBy('sort')->orderBy('id')->get()->groupBy('parent_id')
+            : collect();
+
         $characteristicValuesByProductId = ProductCharacteristicValue::query()
             ->with(['characteristic', 'characteristicValue'])
-            ->whereIn('product_id', $productModels->pluck('id'))
+            ->whereIn('product_id', $productModels->pluck('id')->merge($variants->flatten(1)->pluck('id')))
             ->get()
             ->groupBy('product_id');
 
         $products = $productModels
-            ->map(function (Product $product) use ($locale, $characteristicValuesByProductId): array {
+            ->map(function (Product $product) use ($locale, $characteristicValuesByProductId, $mainSite, $includeVariants, $variants): array {
                 $characteristicValues = $characteristicValuesByProductId->get($product->id, collect());
 
                 return [
@@ -95,16 +113,39 @@ class KioskController extends Controller
                     'title' => $this->productTitle($product, $locale),
                     'description' => trim(strip_tags($this->translate($product, 'description', $locale))),
                     'image' => $product->main_image_url,
+                    ...($mainSite ? ['composition' => $product->ingredients
+                        ->map(fn ($ingredient) => $this->translate($ingredient, 'name', $locale))
+                        ->filter()->implode(', ')] : []),
                     'price' => (float) ($product->price ?? 0),
                     'characteristic_values' => $this->productCharacteristicValues($characteristicValues, $locale),
+                    ...($includeVariants ? ['variants' => $variants->get($product->id, collect())
+                        ->map(fn (Product $variant): array => [
+                            'id' => (int) $variant->id,
+                            'category_id' => (int) $product->category_id,
+                            'sku' => $variant->sku,
+                            'title' => $this->productTitle($variant, $locale),
+                            'description' => trim(strip_tags($this->translate($variant, 'description', $locale))),
+                            'image' => $variant->main_image_url,
+                            'price' => (float) ($variant->price ?? 0),
+                            'in_stock' => (bool) $variant->in_stock,
+                            'characteristic_values' => $this->productCharacteristicValues(
+                                $characteristicValuesByProductId->get($variant->id, collect()), $locale,
+                            ),
+                        ])->all()] : []),
                 ];
             })
             ->values();
 
         return response()->json([
             'ok' => true,
+            ...($mainSite ? ['catalog' => 'main'] : []),
             'products' => $products,
         ]);
+    }
+
+    private function mainSiteProducts(Builder $query): Builder
+    {
+        return $query->where(fn (Builder $query) => $query->whereNull('is_imported')->orWhere('is_imported', false));
     }
 
     public function storeOrder(Request $request): JsonResponse

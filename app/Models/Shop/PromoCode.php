@@ -31,9 +31,11 @@ class PromoCode extends Model
         'per_client_limit',
         'fulfillment_method',
         'note',
+        'rules',
     ];
 
     protected $casts = [
+        'rules' => 'array',
         'discount_type'     => 'string',
         'percent'          => 'decimal:2',
         'amount'           => 'decimal:2',
@@ -50,6 +52,70 @@ class PromoCode extends Model
         return $this->discount_type === 'gift';
     }
 
+    public function hasGiftTiers(): bool
+    {
+        return config('project.name') === '3piroga' && $this->isGift() && ! empty($this->rules['gift_tiers']);
+    }
+
+    public function meetsMinimum(Order $order, float $programDiscount = 0): bool
+    {
+        if (config('project.name') !== '3piroga') {
+            return true;
+        }
+
+        return $this->qualifyingSubtotal($order, $programDiscount) >= (float) ($this->rules['minimum'] ?? 0);
+    }
+
+    private function qualifyingSubtotal(Order $order, float $programDiscount): float
+    {
+        return round($order->items->reject(fn ($item) => $item->isPromoGift())
+            ->sum(fn ($item) => (float) $item->unit_price * (int) $item->qty) - $programDiscount, 2);
+    }
+
+    public function tierGift(Order $order, float $programDiscount = 0): ?array
+    {
+        if (! $this->hasGiftTiers() || ! $this->matchesFulfillmentMethod($order)) {
+            return null;
+        }
+
+        $subtotal = $this->qualifyingSubtotal($order, $programDiscount);
+        $tier = collect($this->rules['gift_tiers'])->sortByDesc(fn ($tier) => (float) $tier['minimum'])
+            ->first(fn ($tier) => $subtotal >= (float) $tier['minimum']);
+        if (! $tier) {
+            return null;
+        }
+
+        $categoryIds = array_map('intval', $tier['categories'] ?? []);
+        $valueIds = array_map('intval', $tier['values'] ?? []);
+        $values = CharacteristicValue::whereKey($valueIds)->pluck('characteristic_id', 'id')->all();
+        $productId = (int) ($tier['product_id'] ?? 0);
+
+        $order->loadMissing(['items.product.parent.categories', 'items.product.parent.mainCategory',
+            'items.product.categories', 'items.product.mainCategory', 'items.product.attributeValues']);
+
+        $item = $order->items
+            ->filter(fn ($item) => $item->product && ! $item->isPromoGift() && $item->qty > 0
+                && (float) $item->unit_price > self::GIFT_PRICE
+                && (! $productId || (int) $item->product_id === $productId)
+                && $this->itemMatchesConfiguredScope($item, [], $categoryIds, $valueIds, [], true, $values))
+            ->sortBy(fn ($item) => (float) $item->unit_price)
+            ->first();
+
+        $product = $item?->product;
+        if (! $product && $productId) {
+            $candidate = Product::active()->find($productId);
+            if ($candidate) {
+                $row = new OrderItem(['product_id' => $productId]);
+                $row->setRelation('product', $candidate);
+                if ($this->itemMatchesConfiguredScope($row, [], $categoryIds, $valueIds, [], true, $values)) {
+                    $product = $candidate;
+                }
+            }
+        }
+
+        return ['item' => $item, 'product' => $product];
+    }
+
     public function giftProduct(): \Illuminate\Database\Eloquent\Relations\BelongsTo
     {
         return $this->belongsTo(Product::class, 'gift_product_id');
@@ -57,13 +123,36 @@ class PromoCode extends Model
 
     public function availableGift(): ?Product
     {
-        return $this->isGift() ? $this->giftProduct()->active()->first() : null;
+        return $this->isGift() && ! $this->hasGiftTiers() ? $this->giftProduct()->active()->first() : null;
+    }
+
+    public function giftChoices()
+    {
+        return Product::active()->whereKey(array_map('intval', $this->rules['gift_choices'] ?? []))->get();
+    }
+
+    public function isPersonalGift(): bool
+    {
+        return config('project.name') === '3piroga' && $this->isGift() && ($this->rules['audience'] ?? null) === 'phone';
+    }
+
+    public function giftUnitPrice(): float
+    {
+        return $this->isPersonalGift() && ! $this->hasGiftTiers() ? 0.0 : self::GIFT_PRICE;
     }
 
     public function checkoutGift(?int $clientId, Order|string $fulfillment): ?Product
     {
         if (! $this->isGift() || ! $this->canApplyForClient($clientId) || ! $this->matchesFulfillmentMethod($fulfillment)) {
             return null;
+        }
+
+        if ($fulfillment instanceof Order) {
+            if (! $this->meetsMinimum($fulfillment)) {
+                return null;
+            }
+
+            return $this->hasGiftTiers() ? $this->tierGift($fulfillment)['product'] ?? null : $this->availableGift();
         }
 
         return $this->availableGift();
@@ -141,10 +230,14 @@ class PromoCode extends Model
         $eligible = [];
         $eligibleSubtotal = 0.0;
 
-        foreach ($order->items as $index => $row) {
+        $unitLimit = config('project.name') === '3piroga' ? (int) ($this->rules['item_limit'] ?? 0) : 0;
+        $rows = $unitLimit > 0 ? $order->items->sortBy(fn ($row) => (float) $row->unit_price) : $order->items;
+        foreach ($rows as $index => $row) {
             $product = $row->product;
 
-            if (! $product || $product->excludedFromPromotions()) {
+            if (! $product || $row->isPromoGift() || $product->excludedFromPromotions()
+                || (config('project.name') === '3piroga' && ! empty($this->rules['exclude_discounted'])
+                    && (float) $product->old_price > (float) $row->unit_price)) {
                 continue;
             }
 
@@ -152,7 +245,8 @@ class PromoCode extends Model
                 continue;
             }
 
-            $subtotal = (float) $row->unit_price * (int) $row->qty;
+            $quantity = $unitLimit > 0 ? min((int) $row->qty, $unitLimit) : (int) $row->qty;
+            $subtotal = (float) $row->unit_price * $quantity;
             if ($subtotal <= 0) {
                 continue;
             }
@@ -160,6 +254,12 @@ class PromoCode extends Model
             $key = self::discountMapKey($row, (int) $index);
             $eligible[$key] = $subtotal;
             $eligibleSubtotal += $subtotal;
+            if ($unitLimit > 0) {
+                $unitLimit -= $quantity;
+                if ($unitLimit === 0) {
+                    break;
+                }
+            }
         }
 
         if ($eligibleSubtotal <= 0) {
@@ -242,7 +342,11 @@ class PromoCode extends Model
                     $allCharIds[] = (int) $valueCharacteristics[$valueId];
                 }
 
-                return (! $valueIdsReq || $matchedValueIds)
+                $requiredValueGroups = array_unique(array_intersect_key($valueCharacteristics, array_flip($valueIdsReq)));
+                $matchedValueGroups = array_unique(array_intersect_key($valueCharacteristics, array_flip($matchedValueIds)));
+
+                return ! array_diff($requiredValueGroups, $matchedValueGroups)
+                    && (! $valueIdsReq || $matchedValueIds)
                     && (! $charIdsReq || array_intersect($charIdsReq, $allCharIds));
             }
 
@@ -676,7 +780,7 @@ class PromoCode extends Model
     }
 
     /** Можно ли применить промокод этому клиенту (без учёта области действия по товарам). */
-    public function canApplyForClient(?int $clientId): bool
+    public function canApplyForClient(?int $clientId, ?string $phone = null, ?int $orderId = null): bool
     {
         if (!$this->is_active) return false;
 
@@ -684,17 +788,60 @@ class PromoCode extends Model
         if ($this->starts_at && $now->lt($this->starts_at)) return false;
         if ($this->ends_at && $now->gt($this->ends_at)) return false;
 
-        // глобальный лимит
-        $rem = $this->remainingGlobalUses();
-        if ($rem !== null && $rem <= 0) return false;
+        if (config('project.name') === '3piroga') {
+            $audience = $this->rules['audience'] ?? 'all';
+            if ($audience === 'phone') {
+                $phone ??= $clientId ? Client::find($clientId)?->phone : null;
+                $expected = $this->normalizeAudiencePhone($this->rules['phone'] ?? '');
+                $actual = $this->normalizeAudiencePhone($phone ?? '');
+                if (strlen($expected) < 9 || $actual !== $expected) {
+                    return false;
+                }
+            }
 
-        // лимит на клиента
-        if ($clientId !== null) {
-            if ($this->clientUsages($clientId) >= $this->per_client_limit) {
-                return false;
+            if (in_array($audience, ['first', 'returning'], true)) {
+                if (! $clientId) {
+                    return false;
+                }
+
+                $hasOrders = Order::query()->where('clients_id', $clientId)
+                    ->when($orderId, fn ($query) => $query->whereKeyNot($orderId))
+                    ->whereNotIn('status', ['cart', 'cancelled'])
+                    ->exists();
+                if ($hasOrders !== ($audience === 'returning')) {
+                    return false;
+                }
+            }
+        }
+
+        // глобальный лимит
+        $ownUsage = $orderId ? $this->usages()->where('order_id', $orderId)->first() : null;
+        $rem = $this->remainingGlobalUses();
+        if ($rem !== null && $rem <= 0 && ! $ownUsage) return false;
+
+        if ($this->per_client_limit !== null) {
+            if (($audience ?? null) === 'phone') {
+                return $this->totalUsages() - (int) (bool) $ownUsage < $this->per_client_limit;
+            }
+
+            if ($clientId !== null) {
+                $uses = $this->clientUsages($clientId) - (int) ($ownUsage && (int) $ownUsage->client_id === $clientId);
+
+                return $uses < $this->per_client_limit;
             }
         }
 
         return true;
+    }
+
+    private function normalizeAudiencePhone(string $phone): string
+    {
+        $digits = preg_replace('/\D/', '', $phone);
+
+        return match (true) {
+            strlen($digits) === 9 => '380' . $digits,
+            strlen($digits) === 10 && str_starts_with($digits, '0') => '38' . $digits,
+            default => $digits,
+        };
     }
 }

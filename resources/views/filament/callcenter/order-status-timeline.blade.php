@@ -5,6 +5,9 @@
     $current = (string) ($current ?? OrderStatus::New->value);
     $currentRank = (int) ($ranks[$current] ?? OrderStatus::New->rank());
     $cancelled = (bool) ($cancelled ?? false);
+    $shippedRank = OrderStatus::Shipped->rank();
+    $shipmentConfirmedByTracking = ! empty($trackingStages)
+        && in_array($trackingStatus ?? null, ['at_branch', 'in_transit', 'arrived', 'received'], true);
     $allowed = $allowed ?? [];
     $times = $times ?? [];
     $timeAliases = $timeAliases ?? [];
@@ -219,9 +222,9 @@
         @foreach($statuses as $status => $label)
             @php
                 $rank = (int) ($ranks[$status] ?? 0);
-                $isActive = ! $cancelled && $status === $current;
-                $isDone = ! $cancelled && $rank < $currentRank;
-                $isFuture = ! $isActive && ! $isDone;
+                $isDone = ! $cancelled && ($rank < $currentRank || ($shipmentConfirmedByTracking && $rank <= $shippedRank));
+                $isActive = ! $cancelled && ! $isDone && $status === $current;
+                $inferredFromTracking = $isDone && $rank >= $currentRank;
                 $time = $formatTime($status);
                 $isRollback = ! $cancelled && $rank < $currentRank;
                 $isAllowed = array_key_exists($status, $allowed);
@@ -267,7 +270,7 @@
                         @endif
                     </span>
                     @if(! $loop->last)
-                        <span class="np-status-timeline__line {{ $rank < $currentRank ? 'is-done' : '' }}"></span>
+                        <span class="np-status-timeline__line {{ $isDone ? 'is-done' : '' }}"></span>
                     @endif
                 </span>
 
@@ -275,6 +278,8 @@
                     <span class="np-status-timeline__label">{{ $label }}</span>
                     @if($time && ($isDone || $isActive))
                         <span class="np-status-timeline__time">{{ $time }}</span>
+                    @elseif($inferredFromTracking)
+                        <span class="np-status-timeline__time">За відстеженням Нової пошти</span>
                     @elseif($isActive)
                         <span class="np-status-timeline__time">поточний</span>
                     @endif

@@ -77,6 +77,65 @@ class PromoCodeResource extends Resource
                         ->native(false)
                         ->live(),
 
+                    Forms\Components\Repeater::make('rules.gift_tiers')
+                        ->label('Пороги подарков')
+                        ->schema([
+                            Forms\Components\TextInput::make('minimum')->label('Сумма от, грн')
+                                ->numeric()->minValue(0.01)->required()->distinct(),
+                            Forms\Components\Select::make('categories')->label('Категории подарка')->multiple()->searchable()
+                                ->options(fn () => ProductCategory::query()->get()->mapWithKeys(
+                                    fn (ProductCategory $category) => [$category->id => $category->getTranslation('title', app()->getLocale())]
+                                )),
+                            Forms\Components\Select::make('values')->label('Диаметр и другие характеристики')
+                                ->multiple()->searchable()
+                                ->options(fn () => CharacteristicValue::query()->with('characteristic')
+                                    ->orderBy('characteristic_id')->orderBy('sort_order')->orderBy('id')
+                                    ->get()->mapWithKeys(
+                                    fn (CharacteristicValue $value) => [$value->id => implode(' · ', array_filter([
+                                        $value->characteristic?->getTranslation('name', app()->getLocale()),
+                                        $value->getTranslation('value', app()->getLocale()),
+                                    ]))]
+                                )),
+                            Forms\Components\Select::make('product_id')->label('Конкретный подарок, если его нет в корзине')
+                                ->searchable()->getSearchResultsUsing(fn (string $search) => static::giftProductOptions($search))
+                                ->getOptionLabelUsing(fn ($value): ?string => Product::find($value)?->adminLabel())
+                                ->exists('bs_products', 'id')
+                                ->requiredWithoutAll(['categories', 'values']),
+                        ])
+                        ->defaultItems(0)
+                        ->live()
+                        ->columnSpanFull()
+                        ->visible(fn (Get $get) => config('project.name') === '3piroga' && $get('discount_type') === 'gift'),
+
+                    Forms\Components\TextInput::make('rules.minimum')->label('Минимальная сумма заказа, грн')
+                        ->numeric()->minValue(0)
+                        ->visible(fn (Get $get) => config('project.name') === '3piroga' && empty($get('rules.gift_tiers'))),
+                    Forms\Components\TextInput::make('rules.item_limit')->label('Количество товаров со скидкой')
+                        ->integer()->minValue(1)->default(1)
+                        ->helperText('Оставьте пустым для скидки на все подходящие позиции.')
+                        ->visible(fn (Get $get) => config('project.name') === '3piroga' && $get('discount_type') !== 'gift'),
+                    Forms\Components\Toggle::make('rules.exclude_discounted')->label('Исключить товары со сниженной ценой')
+                        ->visible(fn (Get $get) => config('project.name') === '3piroga' && $get('discount_type') !== 'gift'),
+                    Forms\Components\Toggle::make('rules.exclude_program_discount')->label('Запретить сочетание со скидкой сайта')
+                        ->visible(fn (Get $get) => config('project.name') === '3piroga' && $get('discount_type') !== 'gift'),
+                    Forms\Components\Select::make('rules.audience')->label('Кому доступен промокод')
+                        ->options(['all' => 'Всем', 'first' => 'Первый заказ', 'returning' => 'Повторный заказ', 'phone' => 'По телефону'])
+                        ->default('all')->live()
+                        ->visible(fn () => config('project.name') === '3piroga'),
+                    Forms\Components\TextInput::make('rules.phone')->label('Телефон клиента')->tel()
+                        ->rule('regex:/^[+0-9 ()-]{9,20}$/')
+                        ->required(fn (Get $get) => $get('rules.audience') === 'phone')
+                        ->visible(fn (Get $get) => config('project.name') === '3piroga' && $get('rules.audience') === 'phone'),
+
+                    Forms\Components\Select::make('rules.gift_choices')
+                        ->label('Подарки на выбор клиента')
+                        ->multiple()->searchable()->live()
+                        ->getSearchResultsUsing(fn (string $search) => static::giftProductOptions($search))
+                        ->getOptionLabelsUsing(fn (array $values) => Product::whereKey($values)->get()
+                            ->mapWithKeys(fn (Product $product) => [$product->id => $product->adminLabel()])->all())
+                        ->visible(fn (Get $get) => config('project.name') === '3piroga'
+                            && $get('discount_type') === 'gift' && $get('rules.audience') === 'phone' && empty($get('rules.gift_tiers'))),
+
                     Forms\Components\Select::make('gift_product_id')
                         ->label(__('promo_code.fields.gift_product'))
                         ->searchable()
@@ -86,8 +145,10 @@ class PromoCodeResource extends Resource
                         ->getSearchResultsUsing(fn (string $search): array => static::giftProductOptions($search))
                         ->getOptionLabelUsing(fn ($value): ?string => Product::find($value)?->adminLabel())
                         ->exists('bs_products', 'id')
-                        ->required(fn (Get $get): bool => $get('discount_type') === 'gift')
-                        ->visible(fn (Get $get): bool => config('project.name') === '3piroga' && $get('discount_type') === 'gift'),
+                        ->required(fn (Get $get): bool => $get('discount_type') === 'gift' && empty($get('rules.gift_tiers'))
+                            && ($get('rules.audience') !== 'phone' || empty($get('rules.gift_choices'))))
+                        ->visible(fn (Get $get): bool => config('project.name') === '3piroga' && $get('discount_type') === 'gift' && empty($get('rules.gift_tiers'))
+                            && ($get('rules.audience') !== 'phone' || empty($get('rules.gift_choices')))),
 
                     Forms\Components\TextInput::make('percent')
                         ->label(__('promo_code.fields.percent'))
