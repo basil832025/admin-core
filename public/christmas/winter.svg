@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 800 100" preserveAspectRatio="none">
+<defs>
+ <linearGradient id="snow" x2="0%" y2="100%"><stop stop-color="#fff"/><stop offset="1" stop-color="#e4edf3"/></linearGradient>
+ <linearGradient id="fir" x2="100%" y2="100%"><stop stop-color="#527c58"/><stop offset=".55" stop-color="#254d3a"/><stop offset="1" stop-color="#173a2d"/></linearGradient>
+ <linearGradient id="crust" x2="0%" y2="100%"><stop stop-color="#ffdf93"/><stop offset=".5" stop-color="#da8b35"/><stop offset="1" stop-color="#a24d20"/></linearGradient>
+ <radialGradient id="top"><stop stop-color="#f9d38a"/><stop offset=".7" stop-color="#e7a54c"/><stop offset="1" stop-color="#b96326"/></radialGradient>
+ <linearGradient id="gift" x2="100%" y2="100%"><stop stop-color="#d8543d"/><stop offset="1" stop-color="#942c29"/></linearGradient>
+ <g id="tree"><path d="M-3 -8H3V0H-3Z" fill="#846447"/><path d="M0 -78 Q-7 -61 -20 -49 L-12 -50 Q-19 -37 -29 -28 L-19 -30 Q-26 -17 -36 -8 Q0 2 36 -8 Q26 -17 19 -30 L29 -28 Q19 -37 12 -50 L20 -49 Q7 -61 0 -78Z" fill="url(#fir)"/><g fill="none" stroke="#e9f2ef" stroke-linecap="round" stroke-width="3"><path d="M-1 -67Q-7 -55 -15 -51M3 -55L13 -47M-5 -43Q-15 -32 -23 -30M5 -35Q14 -27 20 -25M-9 -21Q-21 -12 -30 -10M9 -17L29 -10"/></g><g fill="#d5a44d"><circle cx="-9" cy="-48" r="1.7"/><circle cx="13" cy="-32" r="2"/><circle cx="-18" cy="-17" r="2"/><circle cx="3" cy="-25" r="1.5"/></g></g>
+ <g id="star" fill="#d9ae61"><path d="M0 -6L1.3 -1.3 6 0 1.3 1.3 0 6 -1.3 1.3 -6 0 -1.3 -1.3Z"/></g>
+ <g id="pie"><ellipse cy="4" rx="41" ry="13" fill="#8a572f" opacity=".15"/><path d="M-39 -8V2C-39 20 39 20 39 2V-8Z" fill="url(#crust)" stroke="#ac602b" stroke-width=".8"/><ellipse cy="-8" rx="39" ry="15" fill="url(#top)" stroke="#b66d32" stroke-width="1.2"/><ellipse cy="-8" rx="34" ry="11.5" fill="none" stroke="#f9d592" stroke-width="1.4" stroke-dasharray="3 2"/><g fill="none" stroke="#a85f2b" stroke-width="1.6" stroke-linecap="round"><path d="M0 -10l0 -7M-5 -8l-17 -5M5 -8l17 -5M-4 -5l-13 6M4 -5l13 6"/></g><ellipse cy="-8" rx="3" ry="1.5" fill="#965126"/><g fill="#fff1c8" opacity=".6"><circle cx="-25" cy="-8" r="1"/><circle cx="14" cy="-17" r=".8"/><circle cx="25" cy="-3" r="1"/></g></g>
+</defs>
+<path d="M0 79Q49 58 112 82T245 94Q400 99 550 94T690 81Q750 62 800 78V100H0Z" fill="#e9eff4"/>
+<path d="M0 91Q70 73 145 92T310 99Q470 94 620 96T800 88V100H0Z" fill="url(#snow)"/>
+<g opacity=".52"><use xlink:href="#tree" transform="translate(20 84) scale(.67)"/><use xlink:href="#tree" transform="translate(105 87) scale(.52)"/><use xlink:href="#tree" transform="translate(776 87) scale(.66)"/></g>
+<use xlink:href="#tree" transform="translate(51 88) scale(.98)"/><use xlink:href="#tree" transform="translate(90 91) scale(.67)"/>
+<use xlink:href="#tree" transform="translate(748 90) scale(.87)"/>
+<g transform="translate(121 78)"><ellipse cy="13" rx="21" ry="3" fill="#b7c8d1" opacity=".3"/><rect x="-14" y="-12" width="28" height="25" rx="2" fill="url(#gift)"/><rect x="-3" y="-14" width="6" height="27" fill="#efce83"/><rect x="-16" y="-15" width="32" height="6" rx="1" fill="#c54732"/><path d="M0 -15C-20 -17 -13 -30 0 -15C13 -30 20 -17 0 -15" fill="none" stroke="#d7ac58" stroke-width="2.6"/></g>
+<g transform="translate(687 79)"><use xlink:href="#pie" transform="translate(0 3) scale(1.05)"/><use xlink:href="#pie" transform="translate(3 -10) scale(.94)"/></g>
+<g opacity=".8"><use xlink:href="#star" transform="translate(119 24) scale(.8)"/><use xlink:href="#star" transform="translate(159 54) scale(.5)"/><use xlink:href="#star" transform="translate(660 26) scale(.8)"/><use xlink:href="#star" transform="translate(713 13) scale(.6)"/><use xlink:href="#star" transform="translate(785 27) scale(.55)"/><use xlink:href="#star" transform="translate(13 17) scale(.5)"/></g>
+<g fill="#d6b77c" opacity=".6"><circle cx="97" cy="14" r="1.5"/><circle cx="145" cy="36" r="1.4"/><circle cx="635" cy="51" r="1.3"/><circle cx="685" cy="13" r="1.3"/><circle cx="770" cy="8" r="1.2"/></g>
+</svg>

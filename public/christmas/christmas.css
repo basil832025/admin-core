@@ -1,0 +1,127 @@
+/* Christmas decorations — adjusted for 3piroga.ua header */
+.tp-xmas-relative { position: relative; }
+.tp-xmas-branches,
+.tp-xmas-garland,
+.tp-xmas-hat,
+.tp-xmas-winter,
+.tp-xmas-snow {
+  pointer-events: none;
+  user-select: none;
+  display: block;
+}
+
+/* Keep festive branches in the top strip, away from logo and navigation. */
+.tp-xmas-branches {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 16px;
+  z-index: 2;
+  background: url('branches.svg') repeat-x center bottom / 190px 21px;
+}
+
+/* Keep the lights at the bottom of the header. */
+.tp-xmas-garland {
+  position: absolute;
+  inset: auto 0 0;
+  height: 15px;
+  z-index: 2;
+  background: url('garland.svg') repeat-x center bottom / 240px 15px;
+  animation: tp-xmas-glow 3s ease-in-out infinite alternate;
+}
+
+.tp-xmas-hat {
+  position: absolute;
+  top: -12%;
+  left: 0;
+  width: 38%;
+  height: 65%;
+  background: url('hat.svg') no-repeat center / contain;
+  z-index: 2;
+  transform: rotate(-12deg);
+}
+
+.tp-xmas-title { isolation: isolate; }
+/* Place winter ornament below the heading, not behind the lettering. */
+.tp-xmas-winter {
+  position: absolute;
+  top: calc(100% + 3px);
+  right: 0;
+  bottom: auto;
+  left: 0;
+  height: 18px;
+  z-index: -1;
+  background: url('winter.svg') no-repeat center center / auto 18px;
+  opacity: .42;
+}
+
+.tp-xmas-snow {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  z-index: 10;
+}
+.tp-xmas-flake {
+  position: absolute;
+  top: -25px;
+  left: var(--x);
+  font-size: var(--size);
+  color: #c8a253;
+  opacity: .42;
+  animation: tp-xmas-fall var(--duration) var(--delay) linear infinite;
+  will-change: transform;
+}
+.tp-xmas-paused .tp-xmas-flake { animation-play-state: paused; }
+@keyframes tp-xmas-fall {
+  to { transform: translate3d(var(--drift), calc(100vh + 50px), 0) rotate(190deg); }
+}
+@keyframes tp-xmas-glow {
+  from { opacity: .65; }
+  to { opacity: 1; }
+}
+@media (max-width: 767px) {
+  .tp-xmas-branches {
+    height: 10px;
+    background-size: 130px 14px;
+  }
+  .tp-xmas-garland {
+    height: 10px;
+    background-size: 180px 11px;
+  }
+  .tp-xmas-winter {
+    height: 12px;
+    background-size: auto 12px;
+    opacity: .3;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tp-xmas-snow { display: none; }
+  .tp-xmas-garland { animation: none; }
+}
+
+/* Зимові прикраси під заголовком */
+.tp-xmas-title {
+    position: relative;
+    isolation: isolate;
+    overflow: visible !important;
+}
+
+.tp-xmas-winter {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: url('winter.svg?v=3') no-repeat center bottom;
+    background-size: 100% auto;
+    pointer-events: none;
+    opacity: 1;
+}
+
+.tp-xmas-winter {
+    min-height: 100px;
+}
+
+@media (max-width: 767px) {
+    .tp-xmas-winter {
+        background-size: contain;
+        min-height: 60px;
+    }
+}
