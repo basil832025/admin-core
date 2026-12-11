@@ -5,6 +5,12 @@ namespace App\Filament\Resources\Callcenter\OrderResource\Concerns;
 use App\Filament\Resources\Callcenter\OrderResource;
 use App\Models\Shop\FixedDiscount;
 use App\Models\Shop\Product;
+use App\Models\Shop\PromoCode;
+use App\Services\Callcenter\OrderCouponService;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\TextInput;
+use Filament\Forms\Get;
+use Illuminate\Validation\ValidationException;
 use App\Models\Shop\TimeDiscount;
 use App\Services\OrderPricing;
 use Filament\Actions\Action;
@@ -15,6 +21,152 @@ use Illuminate\Support\Facades\DB;
 
 trait HasPromotionsActions
 {
+    public function couponAction(): Action
+    {
+        return Action::make('coupon')
+            ->label('Промокод')
+            ->icon('heroicon-m-ticket')
+            ->visible(fn () => config('project.name') === '3piroga')
+            ->fillForm(function (array $arguments): array {
+                if (! $this->record?->exists) {
+                    return [
+                        'code' => $arguments['code'] ?? data_get($this->data, 'ui_coupon_code'),
+                        'gift_product_id' => data_get($this->data, 'ui_coupon_gift'),
+                    ];
+                }
+
+                $adjustment = $this->record->adjustments()->where('type', 'coupon')->first();
+                $gift = $this->record->items()->where('meta->line_type', 'promo_gift')->first();
+
+                return [
+                    'code' => $arguments['code'] ?? data_get($adjustment?->meta, 'code')
+                        ?? PromoCode::withTrashed()->find(data_get($gift?->meta, 'promo_code_id'))?->code,
+                    'gift_product_id' => data_get($adjustment?->meta, 'gift_product_id') ?? $gift?->product_id,
+                ];
+            })
+            ->form([
+                TextInput::make('code')->label('Код')->maxLength(64)->live(onBlur: true)
+                    ->helperText(fn () => $this->record?->exists
+                        ? 'Очистіть поле і застосуйте, щоб зняти промокод.'
+                        : 'Промокод буде перевірено під час створення замовлення.'),
+                Select::make('gift_product_id')->label('Подарунок')->options(function (Get $get): array {
+                    $promo = PromoCode::active()->where('code', mb_strtoupper(trim((string) $get('code'))))->first();
+
+                    return $promo?->isPersonalGift() && ! $promo->hasGiftTiers()
+                        ? $promo->giftChoices()->mapWithKeys(fn (Product $product) => [$product->id => $product->adminLabel()])->all()
+                        : [];
+                })->visible(fn (Select $component): bool => $component->getOptions() !== [])
+                    ->required(),
+            ])
+            ->modalSubmitActionLabel('Застосувати')
+            ->action(function (array $data): void {
+                abort_unless(config('project.name') === '3piroga', 403);
+                $code = trim((string) ($data['code'] ?? ''));
+                $giftId = (int) ($data['gift_product_id'] ?? 0) ?: null;
+                if (! $this->record?->exists) {
+                    abort_unless(OrderResource::canCreate(), 403);
+                    $this->stageOrderCoupon($code, $giftId);
+
+                    return;
+                }
+
+                abort_unless(OrderResource::canEdit($this->record), 403);
+                try {
+                    $this->applyOrderCoupon($code, $giftId);
+                } catch (ValidationException $error) {
+                    Notification::make()->warning()->title($error->validator->errors()->first())->send();
+                    $this->halt();
+                }
+                $this->fillCouponOrderState($code);
+                $this->dispatch('$refresh');
+                Notification::make()->success()->title($code === '' ? 'Промокод знято' : 'Промокод застосовано')->send();
+            });
+    }
+
+    public function applyCouponFromSidebar(string $code): void
+    {
+        abort_unless(config('project.name') === '3piroga' && ($this->record?->exists
+            ? OrderResource::canEdit($this->record)
+            : OrderResource::canCreate()), 403);
+
+        $code = mb_strtoupper(trim($code));
+        if ($code !== '') {
+            $promo = PromoCode::active()->where('code', $code)->first();
+            if ($promo?->isPersonalGift() && ! $promo->hasGiftTiers() && $promo->giftChoices()->isNotEmpty()) {
+                $this->mountAction('coupon', ['code' => $code]);
+
+                return;
+            }
+        }
+
+        if (! $this->record?->exists) {
+            $this->stageOrderCoupon($code, null);
+
+            return;
+        }
+
+        try {
+            $this->applyOrderCoupon($code, null);
+        } catch (ValidationException $error) {
+            Notification::make()->warning()->title($error->validator->errors()->first())->send();
+
+            return;
+        }
+
+        $this->fillCouponOrderState($code);
+        $this->dispatch('$refresh');
+        Notification::make()->success()->title($code === '' ? 'Промокод знято' : 'Промокод застосовано')->send();
+    }
+
+    protected function stageOrderCoupon(string $code, ?int $giftId): void
+    {
+        $this->data['ui_promo_code'] = $code;
+        $this->data['ui_coupon_code'] = $code;
+        $this->data['ui_coupon_gift'] = $giftId;
+
+        Notification::make()->success()
+            ->title($code === '' ? 'Промокод знято' : 'Промокод буде перевірено під час створення замовлення')
+            ->send();
+    }
+
+    protected function applyOrderCoupon(string $code, ?int $giftId, bool $strict = true): void
+    {
+        app(OrderCouponService::class)->apply(
+            $this->record, $code, $giftId, $this->resolveSelectedPromotionValue(),
+            $this->resolveTimeMomentFromRecord($this->record), $strict,
+        );
+    }
+
+    protected function refreshOrderCoupon(): bool
+    {
+        if (config('project.name') !== '3piroga'
+            || ! in_array($this->record->status?->value, ['cart', 'new'], true)) {
+            return false;
+        }
+
+        $coupon = $this->record->adjustments()->where('type', 'coupon')->first();
+        if (! $coupon || ! data_get($coupon->meta, 'callcenter')) {
+            return false;
+        }
+
+        $giftId = (int) data_get($coupon->meta, 'gift_product_id') ?: null;
+        $this->applyOrderCoupon((string) data_get($coupon->meta, 'code'), $giftId, false);
+
+        return true;
+    }
+
+    protected function fillCouponOrderState(?string $code = null): void
+    {
+        $state = $this->form->getRawState();
+        $state = $state instanceof \Illuminate\Contracts\Support\Arrayable ? $state->toArray() : (array) $state;
+        $state['items'] = OrderResource::buildItemsStateFromOrder($this->record);
+        $state['shipping_price'] = $this->record->shipping_price;
+        if ($code !== null) {
+            $state['ui_promo_code'] = $code;
+        }
+        $this->form->fill($state);
+    }
+
     public function openPromotionsAction(): Action
     {
         return Action::make('promotions')
@@ -66,6 +218,7 @@ trait HasPromotionsActions
             }
 
             $order->refresh();
+            $couponRecalculated = $this->refreshOrderCoupon();
             $this->record = $order->fresh(['items.product.parent', 'adjustments']);
 
             $state = $this->form->getRawState();
@@ -74,6 +227,9 @@ trait HasPromotionsActions
             }
             $state = is_array($state) ? $state : [];
             $state['items'] = OrderResource::buildItemsStateFromOrder($this->record);
+            if ($couponRecalculated) {
+                $state['shipping_price'] = $this->record->shipping_price;
+            }
             $this->form->fill($state);
 
             $this->dispatch('$refresh');

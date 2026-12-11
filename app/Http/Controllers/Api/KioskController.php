@@ -43,7 +43,7 @@ class KioskController extends Controller
                 return [
                     'id' => (int) $category->id,
                     'slug' => (string) ($category->slug ?? ''),
-                    'name' => $this->translate($category, 'title', $locale),
+                    'name' => self::translate($category, 'title', $locale),
                 ];
             })
             ->values();
@@ -111,24 +111,24 @@ class KioskController extends Controller
                     'id' => (int) $product->id,
                     'category_id' => (int) ($product->category_id ?? 0),
                     'title' => $this->productTitle($product, $locale),
-                    'description' => trim(strip_tags($this->translate($product, 'description', $locale))),
+                    'description' => trim(strip_tags(self::translate($product, 'description', $locale))),
                     'image' => $product->main_image_url,
                     ...($mainSite ? ['composition' => $product->ingredients
-                        ->map(fn ($ingredient) => $this->translate($ingredient, 'name', $locale))
+                        ->map(fn ($ingredient) => self::translate($ingredient, 'name', $locale))
                         ->filter()->implode(', ')] : []),
                     'price' => (float) ($product->price ?? 0),
-                    'characteristic_values' => $this->productCharacteristicValues($characteristicValues, $locale),
+                    'characteristic_values' => self::productCharacteristicValues($characteristicValues, $locale),
                     ...($includeVariants ? ['variants' => $variants->get($product->id, collect())
                         ->map(fn (Product $variant): array => [
                             'id' => (int) $variant->id,
                             'category_id' => (int) $product->category_id,
                             'sku' => $variant->sku,
                             'title' => $this->productTitle($variant, $locale),
-                            'description' => trim(strip_tags($this->translate($variant, 'description', $locale))),
+                            'description' => trim(strip_tags(self::translate($variant, 'description', $locale))),
                             'image' => $variant->main_image_url,
                             'price' => (float) ($variant->price ?? 0),
                             'in_stock' => (bool) $variant->in_stock,
-                            'characteristic_values' => $this->productCharacteristicValues(
+                            'characteristic_values' => self::productCharacteristicValues(
                                 $characteristicValuesByProductId->get($variant->id, collect()), $locale,
                             ),
                         ])->all()] : []),
@@ -230,7 +230,7 @@ class KioskController extends Controller
                     'subtotal' => $lineTotal,
                     'total' => $lineTotal,
                     'product_snapshot' => [
-                        'title' => $product->short_name ?: $this->translate($product, 'title', 'ru'),
+                        'title' => $product->short_name ?: self::translate($product, 'title', 'ru'),
                         'price' => $unitPrice,
                         'comment' => $itemComment,
                         'removed_ingredients' => $removedIngredients,
@@ -262,7 +262,7 @@ class KioskController extends Controller
 
                         $product = $products->get((int) $item['product_id']);
                         $title = $product
-                            ? ($product->short_name ?: $this->translate($product, 'title', 'ru'))
+                            ? ($product->short_name ?: self::translate($product, 'title', 'ru'))
                             : 'Product '.$item['product_id'];
 
                         return trim($title.': '.implode('; ', array_filter([
@@ -297,7 +297,7 @@ class KioskController extends Controller
         return in_array($locale, ['uk', 'ru', 'en'], true) ? $locale : 'ru';
     }
 
-    private function translate(Model $model, string $field, string $locale): string
+    private static function translate(Model $model, string $field, string $locale): string
     {
         if (method_exists($model, 'getTranslation')) {
             return (string) (
@@ -318,15 +318,15 @@ class KioskController extends Controller
             return (string) $product->short_name;
         }
 
-        return $this->translate($product, 'title', $locale);
+        return self::translate($product, 'title', $locale);
     }
 
-    private function productCharacteristicValues($rows, string $locale): array
+    public static function productCharacteristicValues($rows, string $locale): array
     {
         return $rows
             ->map(function (ProductCharacteristicValue $row) use ($locale): array {
                 $value = $row->characteristicValue
-                    ? $this->translate($row->characteristicValue, 'value', $locale)
+                    ? self::translate($row->characteristicValue, 'value', $locale)
                     : '';
 
                 if ($value === '') {
@@ -345,7 +345,7 @@ class KioskController extends Controller
                     'id' => (int) $row->id,
                     'characteristic_id' => (int) ($row->characteristic_id ?? 0),
                     'characteristic' => $row->characteristic
-                        ? $this->translate($row->characteristic, 'name', $locale)
+                        ? self::translate($row->characteristic, 'name', $locale)
                         : '',
                     'characteristic_value_id' => (int) ($row->characteristic_value_id ?? 0),
                     'name' => $value,

@@ -224,7 +224,7 @@ class ListOrders extends ListRecords
         $tabs = [
             null => Tab::make(__('order.tabs.all'))
                 ->query(fn ($query) => $query->when(
-                    ! $this->hasOrderArrivalBadges(),
+                    config('project.name') === '3piroga' || ! $this->hasOrderArrivalBadges(),
                     fn ($query) => $query->where('status', '!=', OrderStatus::Cart->value),
                 )),
         ];

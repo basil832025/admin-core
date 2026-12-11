@@ -2450,7 +2450,8 @@ class OrderResource extends ShopOrderResource
             ->orderBy('id')
             ->get()
             ->filter(function (OrderItem $item) {
-                return $item->product && ! $item->product->excludedFromPromotions() && (float) $item->unit_price > 0 && (int) $item->qty > 0;
+                return ! $item->isPromoGift() && $item->product && ! $item->product->excludedFromPromotions()
+                    && (float) $item->unit_price > 0 && (int) $item->qty > 0;
             })
             ->values();
 
@@ -2602,7 +2603,7 @@ class OrderResource extends ShopOrderResource
 
         foreach ($items as $item) {
             $product = $item->product;
-            if (! $product) {
+            if (! $product || $item->isPromoGift()) {
                 continue;
             }
 
@@ -2799,6 +2800,10 @@ class OrderResource extends ShopOrderResource
         }
 
         // Promo preview state (used in create mode and slide-over selection)
+        if (config('project.name') === '3piroga') {
+            $components[] = Hidden::make('ui_coupon_code')->dehydrated(false);
+            $components[] = Hidden::make('ui_coupon_gift')->dehydrated(false);
+        }
         $components[] = Hidden::make('ui_selected_promo')->dehydrated(false)->reactive();
         $components[] = Hidden::make('ui_promo_preview_discount')->dehydrated(false)->reactive();
         $components[] = Hidden::make('ui_promo_preview_final')->dehydrated(false)->reactive();
@@ -3355,6 +3360,10 @@ class OrderResource extends ShopOrderResource
         $chars = static::resolveProductCardCharacteristics($product);
 
         $meta = [];
+        if (config('project.name') === '3piroga' && $orderItemId > 0
+            && OrderItem::query()->whereKey($orderItemId)->where('meta->line_type', 'promo_gift')->exists()) {
+            $meta[] = '<span class="callcenter-product-card-char">🎁 Подарунок</span>';
+        }
         $unitLabel = static::getOrderItemUnitLabel($productId, $qty, [], $orderItemId);
 
         if ($unitLabel !== '' && $unitLabel !== '-') {

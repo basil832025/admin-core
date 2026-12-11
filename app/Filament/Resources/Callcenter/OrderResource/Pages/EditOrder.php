@@ -1318,6 +1318,9 @@ class EditOrder extends EditRecord
         $this->record->refresh();
         $this->record->recalculateTotalPrice();
         app(OrderPricing::class)->recalc($this->record);
+        if ($this->refreshOrderCoupon()) {
+            $this->fillCouponOrderState();
+        }
 
         $ticket = KitchenTicket::query()->where('order_id', $this->record->id)->first();
 

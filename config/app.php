@@ -57,6 +57,8 @@ return [
     'asset_url' => env('ASSET_URL'),
 
     'kiosk_api_key' => env('KIOSK_API_KEY', ''),
+    'kiosk_directory_key' => env('KIOSK_DIRECTORY_API_KEY', ''),
+    'kiosk_directory_project' => env('APP_PROJECT'),
 
     'max_pagination_page' => (int) env('MAX_PAGINATION_PAGE', 1000),
 

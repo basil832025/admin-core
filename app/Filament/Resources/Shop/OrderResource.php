@@ -400,11 +400,20 @@ class OrderResource extends Resource
                         ->suffixActions([
                             FormAction::make('applyPromo')
                                 ->icon('heroicon-m-check')
-                                ->action(function (Get $get, Set $set, ?Order $record) {
-                                    if (! $record) return;
+                                ->action(function (Get $get, Set $set, ?Order $record, $livewire) {
 
                                     $code = trim((string) $get('ui_promo_code'));
                                     if ($code === '') return;
+
+                                    if (config('project.name') === '3piroga'
+                                        && ($livewire instanceof \App\Filament\Resources\Callcenter\OrderResource\Pages\EditOrder
+                                            || $livewire instanceof \App\Filament\Resources\Callcenter\OrderResource\Pages\CreateOrder)) {
+                                        $livewire->applyCouponFromSidebar($code);
+
+                                        return;
+                                    }
+
+                                    if (! $record) return;
 
                                     $ok = app(\App\Services\OrderPricing::class)->applyPromo($record, $code);
                                     if ($ok) {
@@ -420,7 +429,16 @@ class OrderResource extends Resource
                                 ->icon('heroicon-m-x-mark')
                                 ->tooltip(__('order.actions.clear_promo'))
                                 ->requiresConfirmation()
-                                ->action(function (Set $set, ?Order $record) {
+                                ->action(function (Set $set, ?Order $record, $livewire) {
+
+                                    if (config('project.name') === '3piroga'
+                                        && ($livewire instanceof \App\Filament\Resources\Callcenter\OrderResource\Pages\EditOrder
+                                            || $livewire instanceof \App\Filament\Resources\Callcenter\OrderResource\Pages\CreateOrder)) {
+                                        $livewire->applyCouponFromSidebar('');
+
+                                        return;
+                                    }
+
                                     if (! $record) return;
 
                                     try {

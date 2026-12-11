@@ -150,6 +150,16 @@ class CreateOrder extends CreateRecord
             }
 
             $this->record->recalculateTotalPrice();
+
+            $code = trim((string) data_get($this->data, 'ui_coupon_code', ''));
+            if (config('project.name') === '3piroga' && $code !== '') {
+                try {
+                    $this->applyOrderCoupon($code, (int) data_get($this->data, 'ui_coupon_gift') ?: null);
+                } catch (\Illuminate\Validation\ValidationException $error) {
+                    \Filament\Notifications\Notification::make()
+                        ->warning()->title($error->validator->errors()->first())->send();
+                }
+            }
         }
     }
 
