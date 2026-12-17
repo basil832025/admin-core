@@ -2,6 +2,7 @@
 
 namespace App\Services\PrintNode;
 
+use App\Models\Department;
 use App\Models\Setting;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Str;
@@ -10,6 +11,23 @@ use Illuminate\Support\Facades\Http;
 class PrintNodeService
 {
     private const DEFAULT_API_ORIGIN = 'http://printservice.test';
+
+    public function department(): ?Department
+    {
+        if (! Department::routesPrinting()) {
+            return null;
+        }
+
+        $department = auth('admin')->user()?->department;
+        if (! $department || ! $department->is_active) {
+            throw new \RuntimeException('Для печати назначьте сотруднику активный отдел.');
+        }
+        if (blank($department->api_key) || blank($department->api_base_url)) {
+            throw new \RuntimeException('В отделе не настроено подключение PrintService.');
+        }
+
+        return $department;
+    }
 
     public function isEnabled(): bool
     {
@@ -22,10 +40,18 @@ class PrintNodeService
 
     public function getBaseUrl(): string
     {
+        if ($department = $this->department()) {
+            return $this->normalizeApiBaseUrl($department->api_base_url);
+        }
+
         $apiBaseUrl = trim((string) Setting::admin('printservice.api_base_url', ''));
 
         if ($apiBaseUrl === '') {
-            $apiBaseUrl = trim((string) env('PRINTSERVICE_API_BASE_URL', self::DEFAULT_API_ORIGIN));
+            if ($department = $this->department()) {
+            return $this->normalizeApiBaseUrl($department->api_base_url);
+        }
+
+        $apiBaseUrl = trim((string) env('PRINTSERVICE_API_BASE_URL', self::DEFAULT_API_ORIGIN));
         }
 
         return $this->normalizeApiBaseUrl($apiBaseUrl);
@@ -33,6 +59,10 @@ class PrintNodeService
 
     public function getTenantCode(): string
     {
+        if ($department = $this->department()) {
+            return trim((string) $department->tenant_code) ?: 'default';
+        }
+
         $tenantCode = trim((string) Setting::admin('printservice.tenant_code', ''));
 
         if ($tenantCode !== '') {
@@ -44,6 +74,10 @@ class PrintNodeService
 
     public function getApiKey(): string
     {
+        if ($department = $this->department()) {
+            return trim($department->api_key);
+        }
+
         $apiKey = trim((string) Setting::admin('printservice.api_key', ''));
 
         if ($apiKey !== '') {
@@ -61,6 +95,18 @@ class PrintNodeService
         return [];
     }
 
+    public function defaultPrinterSelector(): ?string
+    {
+        if ($this->department()) {
+            return $this->resolvePrinterSelector();
+        }
+
+        $id = (int) Setting::admin('printservice.printer_id', Setting::admin('printnode.printer_id', 0));
+        $name = Setting::admin('printservice.printer_selector', Setting::admin('printnode.printer_name', ''));
+
+        return $this->resolvePrinterSelector($id, $name);
+    }
+
     public function resolvePrinterSelector(?int $configuredId = null, ?string $configuredName = null): ?string
     {
         if (! empty($configuredId) && $configuredId > 0) {
@@ -70,6 +116,10 @@ class PrintNodeService
         $name = trim((string) $configuredName);
         if ($name !== '') {
             return $name;
+        }
+
+        if ($department = $this->department()) {
+            return trim((string) $department->printer_selector) ?: null;
         }
 
         $fromNewKey = trim((string) Setting::admin('printservice.printer_selector', ''));

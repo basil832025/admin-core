@@ -383,6 +383,15 @@ class Order extends Model
         return $this->hasMany(OrderItem::class, 'shop_order_id');
     }
     // когда создаётся заказ — ставим отметку времени для стартового статуса
+    public static function fulfillmentLeadMinutes(bool $pickup): int
+    {
+        if (! $pickup) {
+            return 60;
+        }
+
+        return config('project.name') === '3piroga' ? 20 : 15;
+    }
+
     protected static function booted(): void
     {
         // при создании — зафиксировать время старта статуса
@@ -406,10 +415,7 @@ class Order extends Model
             if (blank($order->time_order) && $order->time_start) {
                 $start = Carbon::parse($order->time_start);
 
-                // если самовывоз -> +15 мин, иначе доставка -> +60
-                $order->time_order = $order->self_pickup
-                    ? $start->copy()->addMinutes(15)->format('H:i')
-                    : $start->copy()->addMinutes(60)->format('H:i');
+                $order->time_order = $start->addMinutes(static::fulfillmentLeadMinutes((bool) $order->self_pickup))->format('H:i');
             }
 
             // date_order по умолчанию = dat

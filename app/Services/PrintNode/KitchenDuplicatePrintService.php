@@ -159,14 +159,6 @@ class KitchenDuplicatePrintService
             ];
         }
 
-        $configuredId = (int) Setting::admin('printservice.printer_id', Setting::admin('printnode.printer_id', 0));
-        $configuredName = trim((string) Setting::admin('printservice.printer_selector', Setting::admin('printnode.printer_name', '')));
-        $printerSelector = $this->printNode->resolvePrinterSelector($configuredId > 0 ? $configuredId : null, $configuredName);
-
-        if (! $printerSelector) {
-            throw new \RuntimeException('Не вдалося знайти принтер. Перевірте printer_selector або printer_id.');
-        }
-
         $copies = $copiesOverride !== null ? max(1, (int) $copiesOverride) : 1;
         $currentCount = (int) ($order->kitchen_print_count ?? 0);
         $nextCount = $currentCount + 1;
@@ -206,6 +198,15 @@ class KitchenDuplicatePrintService
                 'duplicate' => $isDuplicate,
                 'count' => $nextCount,
             ];
+        }
+
+        if ($this->printNode->department()) {
+            throw new \RuntimeException('В отделе нет активного профиля печати кухни.');
+        }
+
+        $printerSelector = $this->printNode->defaultPrinterSelector();
+        if (! $printerSelector) {
+            throw new \RuntimeException('Укажите принтер в отделе или настройте профиль кухни.');
         }
 
         $contentType = mb_strtolower(trim((string) Setting::admin('printservice.content_type', Setting::admin('printnode.content_type', 'auto'))));
@@ -307,6 +308,10 @@ class KitchenDuplicatePrintService
             ];
         }
 
+        if ($this->printNode->department()) {
+            throw new \RuntimeException('В отделе нет активного профиля печати кухни.');
+        }
+
         return [
             'text' => $text,
             'preview_html' => $this->buildReceiptPreviewHtml($text),
@@ -400,12 +405,9 @@ class KitchenDuplicatePrintService
             throw new \RuntimeException('PrintService вимкнений або не налаштований (api_base_url / tenant_code).');
         }
 
-        $configuredId = (int) Setting::admin('printservice.printer_id', Setting::admin('printnode.printer_id', 0));
-        $configuredName = trim((string) Setting::admin('printservice.printer_selector', Setting::admin('printnode.printer_name', '')));
-        $printerSelector = $this->printNode->resolvePrinterSelector($configuredId > 0 ? $configuredId : null, $configuredName);
-
+        $printerSelector = $this->printNode->defaultPrinterSelector();
         if (! $printerSelector) {
-            throw new \RuntimeException('Не вдалося знайти принтер. Перевірте printer_selector або printer_id.');
+            throw new \RuntimeException('Для тестовой печати укажите принтер в отделе.');
         }
 
         $copies = max(1, $copies);

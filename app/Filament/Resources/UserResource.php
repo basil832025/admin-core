@@ -6,6 +6,7 @@ use App\Filament\Resources\UserResource\Pages;
 use App\Filament\Resources\UserResource\RelationManagers;
 use App\Models\User;
 use Filament\Forms;
+use App\Models\Department;
 use Filament\Forms\Form;
 use Filament\Resources\Resource;
 use Filament\Tables;
@@ -63,7 +64,12 @@ class UserResource extends Resource
                 ->required(fn (string $context) => $context === 'create')
                 ->maxLength(255),
 
-            // выбор ролей
+            Forms\Components\Select::make('department_id')
+                ->label('Отдел')
+                ->options(fn () => Department::query()->orderBy('name')->pluck('name', 'id'))
+                ->searchable()
+                ->visible(fn () => Department::available()),
+
             Forms\Components\Select::make('roles')
                 ->label(__('user.fields.roles'))
                 ->multiple()
@@ -84,6 +90,8 @@ class UserResource extends Resource
     {
         return $table
             ->columns([
+                Tables\Columns\TextColumn::make('department.name')
+                    ->label('Отдел')->placeholder('—')->visible(fn () => Department::available()),
                 Tables\Columns\TextColumn::make('name')->label(__('user.columns.name'))->sortable()->searchable(),
                 Tables\Columns\TextColumn::make('email')->label(__('user.columns.email'))->sortable()->searchable(),
                 Tables\Columns\TagsColumn::make('roles.name')->label(__('user.columns.roles')),

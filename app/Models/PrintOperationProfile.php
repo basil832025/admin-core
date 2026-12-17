@@ -12,7 +12,13 @@ class PrintOperationProfile extends Model
 
     protected $table = 'bs_print_operation_profiles';
 
+    public function department(): BelongsTo
+    {
+        return $this->belongsTo(Department::class);
+    }
+
     protected $fillable = [
+        'department_id',
         'name',
         'operation_code',
         'print_template_id',

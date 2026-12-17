@@ -13,6 +13,7 @@ use Filament\Forms\Components\Section;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
+use App\Models\Department;
 use Filament\Forms\Form;
 use Filament\Forms\Get;
 use Filament\Resources\Resource;
@@ -57,11 +58,20 @@ class PrintOperationProfileResource extends Resource
                             ->label('Название профиля')
                             ->required(),
 
+                        Select::make('department_id')
+                            ->label('Отдел')
+                            ->options(fn () => Department::query()->orderBy('name')->pluck('name', 'id'))
+                            ->searchable()
+                            ->visible(fn () => Department::available())
+                            ->required(fn () => Department::routesPrinting()),
+
                         Select::make('operation_code')
                             ->label('Операция')
                             ->options(PrintOperationCode::options())
                             ->required()
-                            ->unique(ignoreRecord: true),
+                            ->unique(ignoreRecord: true, modifyRuleUsing: fn ($rule, Get $get) => Department::available()
+                                ? $rule->where('department_id', $get('department_id'))
+                                : $rule),
 
                         Select::make('print_template_id')
                             ->label('Шаблон')
@@ -220,6 +230,8 @@ class PrintOperationProfileResource extends Resource
     {
         return $table
             ->columns([
+                TextColumn::make('department.name')
+                    ->label('Отдел')->placeholder('—')->visible(fn () => Department::available()),
                 TextColumn::make('name')
                     ->label('Профиль')
                     ->searchable(),
@@ -242,6 +254,12 @@ class PrintOperationProfileResource extends Resource
                     ->formatStateUsing(fn (bool $state): string => $state ? 'Активен' : 'Отключен')
                     ->badge()
                     ->color(fn (bool $state): string => $state ? 'success' : 'gray'),
+            ])
+            ->filters([
+                Tables\Filters\SelectFilter::make('department_id')
+                    ->label('Отдел')
+                    ->visible(fn () => Department::available())
+                    ->options(fn () => Department::query()->pluck('name', 'id')),
             ])
             ->actions([
                 Tables\Actions\EditAction::make(),

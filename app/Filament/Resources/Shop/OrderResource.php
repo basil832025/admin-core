@@ -1326,8 +1326,8 @@ class OrderResource extends Resource
                                 TimePicker::make('time_order')
                                     ->label(__('order.fields.order_time'))
                                     ->seconds(false)
-                                    ->default(fn () => Carbon::now(config('app.timezone'))->addMinutes(60)->format('H:i'))
-                                    ->afterStateHydrated(function ($component, $state, Set $set, ?Order $record) {
+                                    ->default(fn (Get $get) => Carbon::now(config('app.timezone'))->addMinutes(Order::fulfillmentLeadMinutes(config('project.name') === '3piroga' && (bool) $get('self_pickup')))->format('H:i'))
+                                    ->afterStateHydrated(function ($component, $state, Set $set, Get $get, ?Order $record) {
                                         if ($record?->exists && filled($state)) {
                                             $set('time_order_manually_changed', true);
 
@@ -1338,7 +1338,7 @@ class OrderResource extends Resource
                                             $set('time_order_internal_update', true);
                                             $set('time_order_manually_changed', false);
                                             $component->state(
-                                                Carbon::now(config('app.timezone'))->addMinutes(60)->format('H:i')
+                                                Carbon::now(config('app.timezone'))->addMinutes(Order::fulfillmentLeadMinutes(config('project.name') === '3piroga' && (bool) $get('self_pickup')))->format('H:i')
                                             );
                                         }
                                     })
@@ -1440,7 +1440,7 @@ class OrderResource extends Resource
                                 $set('time_order', Carbon::parse($start)->addMinutes($add)->format('H:i'));
                             })*/
                             ->afterStateUpdated(function ($state, Set $set, Get $get, ?Order $record) {
-                                $add = $state ? 15 : 60;
+                                $add = Order::fulfillmentLeadMinutes((bool) $state);
 
                                 if ($state) {
                                     $set('shipping_method', static::normalizePickupShippingMethod((string) ($get('shipping_method') ?? null)));

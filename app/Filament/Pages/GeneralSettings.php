@@ -5,6 +5,7 @@ namespace App\Filament\Pages;
 use App\Enums\OrderStatus;
 use App\Models\Callcenter\Source as CallcenterSource;
 use App\Models\Shop\Client;
+use App\Models\Department;
 use App\Models\Setting;
 use Filament\Forms;
 use Filament\Forms\Form;
@@ -792,28 +793,39 @@ class GeneralSettings extends Page implements Forms\Contracts\HasForms
                                 ->default(true)
                                 ->columnSpan(6),
 
-                            TextInput::make('printservice.api_key')
-                                ->label('Site API Key (обовʼязково)')
-                                ->password()
-                                ->revealable()
-                                ->columnSpan(12),
+                            Placeholder::make('department_printing')
+                                ->label('Подключения PrintService')
+                                ->content('Настройки подключения находятся в разделе «Отделы». Тест печатается в отделе текущего сотрудника.')
+                                ->visible(fn () => Department::routesPrinting())
+                                ->columnSpanFull(),
 
-                            TextInput::make('printservice.api_base_url')
-                                ->label('Base URL (домен сервиса)')
-                                ->placeholder('https://printservice.test')
-                                ->helperText('Шлях /api/print/v1 додається автоматично.')
-                                ->default('https://printservice.test')
-                                ->columnSpan(8),
+                            Group::make()
+                                ->hidden(fn () => Department::routesPrinting())
+                                ->columns(12)->columnSpanFull()
+                                ->schema([
+                                    TextInput::make('printservice.api_key')
+                                        ->label('Site API Key (обовʼязково)')
+                                        ->password()
+                                        ->revealable()
+                                        ->columnSpan(12),
 
-                            TextInput::make('printservice.tenant_code')
-                                ->label('Tenant code')
-                                ->default('default')
-                                ->columnSpan(4),
+                                    TextInput::make('printservice.api_base_url')
+                                        ->label('Base URL (домен сервиса)')
+                                        ->placeholder('https://printservice.test')
+                                        ->helperText('Шлях /api/print/v1 додається автоматично.')
+                                        ->default('https://printservice.test')
+                                        ->columnSpan(8),
 
-                            TextInput::make('printservice.printer_selector')
-                                ->label('Printer selector (як в Windows Agent)')
-                                ->placeholder('Наприклад: Microsoft Print to PDF або EPSON TM-T20')
-                                ->columnSpan(12),
+                                    TextInput::make('printservice.tenant_code')
+                                        ->label('Tenant code')
+                                        ->default('default')
+                                        ->columnSpan(4),
+
+                                    TextInput::make('printservice.printer_selector')
+                                        ->label('Printer selector (як в Windows Agent)')
+                                        ->placeholder('Наприклад: Microsoft Print to PDF або EPSON TM-T20')
+                                        ->columnSpan(12),
+                                ]),
 
                             CodeEditor::make('printservice.report_css_global')
                                 ->key('printservice_report_css_global_editor')

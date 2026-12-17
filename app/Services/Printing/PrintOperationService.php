@@ -135,7 +135,10 @@ class PrintOperationService
 
     private function findActiveProfile(string $operationCode): ?PrintOperationProfile
     {
+        $department = $this->printNode->department();
+
         return PrintOperationProfile::query()
+            ->when($department, fn ($query) => $query->where('department_id', $department->id))
             ->with('template')
             ->where('operation_code', $operationCode)
             ->where('is_active', true)
@@ -144,6 +147,10 @@ class PrintOperationService
 
     private function resolvePrinterSelector(PrintOperationProfile $profile): ?string
     {
+        if ($this->printNode->department()) {
+            return $this->printNode->resolvePrinterSelector($profile->printer_id, $profile->printer_name);
+        }
+
         $configuredId = (int) ($profile->printer_id ?: Setting::admin('printservice.printer_id', Setting::admin('printnode.printer_id', 0)));
         $configuredName = trim((string) ($profile->printer_name
             ?: Setting::admin('printservice.printer_selector', Setting::admin('printnode.printer_name', ''))));
