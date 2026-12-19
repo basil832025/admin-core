@@ -28,10 +28,10 @@ class OrderNotificationMail extends Mailable
      */
     public function envelope(): Envelope
     {
-        $orderNumber = $this->order->number ?? $this->order->id;
-
         return new Envelope(
-            subject: 'Нове замовлення №' . $orderNumber,
+            subject: project_mail_subject('order-notification', [
+                ':number' => $this->order->number ?? $this->order->id,
+            ]),
         );
     }
 
@@ -41,7 +41,7 @@ class OrderNotificationMail extends Mailable
     public function content(): Content
     {
         return new Content(
-            markdown: front_view('emails.order-notification'),
+            markdown: project_mail_view('order-notification'),
         );
     }
 

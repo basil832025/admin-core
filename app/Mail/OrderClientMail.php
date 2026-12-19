@@ -35,16 +35,10 @@ class OrderClientMail extends Mailable
     {
         app()->setLocale($this->mailLocale);
 
-        $subjectPrefix = match ($this->mailLocale) {
-            'ru' => 'Ваш заказ №',
-            'en' => 'Your order #',
-            default => 'Ваше замовлення №',
-        };
-
-        $subject = $subjectPrefix . ($this->order->number ?? $this->order->id);
-
         return new Envelope(
-            subject: $subject,
+            subject: project_mail_subject('order-client', [
+                ':number' => $this->order->number ?? $this->order->id,
+            ], $this->mailLocale),
         );
     }
 
@@ -56,7 +50,7 @@ class OrderClientMail extends Mailable
         app()->setLocale($this->mailLocale);
 
         return new Content(
-            markdown: front_view('emails.order-client'),
+            markdown: project_mail_view('order-client'),
         );
     }
 

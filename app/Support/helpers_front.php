@@ -26,3 +26,24 @@ if (! function_exists('front_view')) {
         return $view;
     }
 }
+
+// Never fall back to another storefront's email templates.
+function project_mail_view(string $template): string
+{
+    return 'front.' . config('project.name') . '::emails.' . $template;
+}
+
+function project_mail_subject(string $key, array $replace = [], string $locale = 'uk'): string
+{
+    $subjects = require view()->getFinder()->find(project_mail_view('subjects'));
+    $subject = $subjects[$key] ?? null;
+    if (is_array($subject)) {
+        $subject = $subject[$locale] ?? $subject['uk'] ?? null;
+    }
+
+    if (! is_string($subject) || trim($subject) === '') {
+        throw new LogicException("Missing mail subject [{$key}] for project " . config('project.name'));
+    }
+
+    return strtr($subject, $replace);
+}

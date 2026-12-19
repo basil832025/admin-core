@@ -4,8 +4,7 @@
     $slotContent = trim((string) $slot);
     $defaultAppName = trim((string) config('app.name'));
     $project = (string) config('project.name', '3piroga');
-    $theme = (string) config('project.theme', $project);
-    $isSevia = in_array($project, ['duxi', 'sevia'], true) || in_array($theme, ['duxi', 'sevia'], true);
+    $isSevia = in_array($project, ['duxi', 'sevia'], true);
     $assetBaseUrl = rtrim((string) (config('app.asset_url') ?: config('liqpay.public_base_url') ?: config('app.url')), '/');
     $logoPath = $isSevia
         ? 'vendor/frontend-sevia/images/logo.png'

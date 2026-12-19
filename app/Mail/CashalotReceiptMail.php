@@ -24,17 +24,17 @@ class CashalotReceiptMail extends Mailable
 
     public function envelope(): Envelope
     {
-        $orderNumber = $this->order->number ?? ('#' . $this->order->id);
-
         return new Envelope(
-            subject: 'Фіскальний чек до замовлення ' . $orderNumber,
+            subject: project_mail_subject('cashalot-receipt', [
+                ':number' => $this->order->number ?? $this->order->id,
+            ]),
         );
     }
 
     public function content(): Content
     {
         return new Content(
-            markdown: front_view('emails.cashalot-receipt'),
+            markdown: project_mail_view('cashalot-receipt'),
         );
     }
 

@@ -2,7 +2,7 @@
     {{-- Header --}}
     <x-slot:header>
         <x-mail::header :url="config('app.url')">
-            {{ config('app.name') }}
+            {{ in_array(config('project.name'), ['duxi', 'sevia'], true) ? 'Sevia' : config('app.name') }}
         </x-mail::header>
     </x-slot:header>
 

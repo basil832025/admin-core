@@ -26,19 +26,15 @@ class ReviewNotificationMail extends Mailable
 
     public function envelope(): Envelope
     {
-        $kind = $this->type === 'product'
-            ? 'товар'
-            : 'заведение';
-
         return new Envelope(
-            subject: 'Новый отзыв (' . $kind . ')',
+            subject: project_mail_subject($this->type === 'product' ? 'review-product' : 'review-establishment'),
         );
     }
 
     public function content(): Content
     {
         return new Content(
-            markdown: front_view('emails.review-notification'),
+            markdown: project_mail_view('review-notification'),
         );
     }
 }
