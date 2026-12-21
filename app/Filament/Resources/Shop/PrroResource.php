@@ -81,9 +81,15 @@ class PrroResource extends Resource
                     Forms\Components\Toggle::make('is_test')->label('Тестовий ПРРО')->default(fn (Forms\Get $get) => $get('provider') === 'checkbox')
                         ->helperText('Для Checkbox режим має збігатися з реальною касою.'),
                     Forms\Components\TextInput::make('checkbox_license')->label('Ліцензійний ключ Checkbox')
+                        ->placeholder(fn (?Prro $record) => filled($record?->getRawOriginal('checkbox_license'))
+                            ? 'Ключ збережено. Введіть новий лише для заміни.'
+                            : 'Введіть ліцензійний ключ')
                         ->password()->autocomplete('new-password')->dehydrated(fn ($state) => filled($state))
                         ->required(fn (?Prro $record) => ! $record)->visible(fn (Forms\Get $get) => $get('provider') === 'checkbox'),
                     Forms\Components\TextInput::make('checkbox_pin')->label('PIN касира')
+                        ->placeholder(fn (?Prro $record) => filled($record?->getRawOriginal('checkbox_pin'))
+                            ? 'PIN збережено. Введіть новий лише для заміни.'
+                            : 'Введіть PIN касира')
                         ->password()->autocomplete('new-password')->dehydrated(fn ($state) => filled($state))
                         ->required(fn (?Prro $record) => ! $record)->visible(fn (Forms\Get $get) => $get('provider') === 'checkbox'),
                     Forms\Components\TextInput::make('checkbox_tax')->label('Код податку Checkbox')->integer()->minValue(0)->maxValue(65535)
