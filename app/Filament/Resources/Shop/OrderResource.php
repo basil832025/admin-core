@@ -3291,6 +3291,37 @@ class OrderResource extends Resource
                         }
                     }),
 
+                Action::make('resendSeviaConfirmation')
+                    ->label('Повторити лист клієнту')
+                    ->icon('heroicon-o-envelope')
+                    ->visible(fn (Order $record): bool => static::canResendSeviaConfirmation($record))
+                    ->requiresConfirmation()
+                    ->modalHeading(fn (Order $record) => 'Повторно надіслати підтвердження №' . ($record->number ?? $record->id) . '?')
+                    ->modalDescription(fn (Order $record) => 'Одержувач — ' . ($record->clients?->email ?: 'email не вказано')
+                        . '. Буде надіслано лише лист про замовлення. Оплата та фіскалізація не повторюються.')
+                    ->modalSubmitActionLabel('Надіслати лист')
+                    ->action(function (Order $record): void {
+                        abort_unless(static::canResendSeviaConfirmation($record), 403);
+                        if (! filter_var(trim((string) $record->clients?->email), FILTER_VALIDATE_EMAIL)) {
+                            Notification::make()->danger()->title('Перевірте email клієнта')->send();
+                            return;
+                        }
+
+                        try {
+                            $sent = \App\Services\SeviaOrderConfirmation::send($record, force: true);
+                        } catch (\Throwable $e) {
+                            report($e);
+                            $sent = false;
+                        }
+
+                        if ($sent) {
+                            Notification::make()->success()->title('Поштовий сервіс прийняв лист')
+                                ->body($record->clients->email)->send();
+                        } else {
+                            Notification::make()->danger()->title('Відправлення не підтверджено')
+                                ->body('Перевірте журнал сервера. Можливо, лист уже відправляється.')->send();
+                        }
+                    }),
                 EditAction::make(),
             ])
             ->groupedBulkActions([
@@ -3501,6 +3532,15 @@ class OrderResource extends Resource
     public static function getWidgets(): array
     {
         return [ OrderStats::class ];
+    }
+
+    private static function canResendSeviaConfirmation(Order $record): bool
+    {
+        return in_array(config('project.name'), ['duxi', 'sevia'], true)
+            && $record->payment === PaymentMethodEnum::LIQPAY
+            && filled($record->paid_at)
+            && $record->status !== \App\Enums\OrderStatus::Cancelled
+            && static::canEdit($record);
     }
 
     public static function getPages(): array
