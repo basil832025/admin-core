@@ -10,6 +10,8 @@ class EditPrro extends EditRecord
 {
     protected static string $resource = PrroResource::class;
 
+    public array $visibleSecrets = [];
+
     protected function mutateFormDataBeforeFill(array $data): array
     {
         $data['provider'] ??= 'cashalot';

@@ -68,6 +68,38 @@ class PrroResource extends Resource
             && ! $record->use_for_liqpay && ! \App\Models\Shop\CashalotLog::where('prro_id', $record->id)->exists();
     }
 
+    private static function checkboxSecret(string $field, string $label): Forms\Components\TextInput
+    {
+        $shown = fn ($livewire): bool => $livewire instanceof Pages\EditPrro
+            && ($livewire->visibleSecrets[$field] ?? false);
+
+        return Forms\Components\TextInput::make($field)->label($label)
+            ->visible(fn (Forms\Get $get) => $get('provider') === 'checkbox')
+            ->required(fn (?Prro $record) => ! $record)
+            ->autocomplete('new-password')
+            ->placeholder(fn (?Prro $record) => filled($record?->getRawOriginal($field)) ? '********' : null)
+            ->password(fn ($livewire) => ! $shown($livewire))
+            ->revealable(fn (?Prro $record) => ! $record)
+            ->dehydrated(fn ($state, ?Prro $record) => filled($state)
+                && (! $record || (string) $state !== $record->{$field}))
+            ->suffixAction(Forms\Components\Actions\Action::make('toggle_' . $field)
+                ->visible(fn (?Prro $record) => $record && static::canEdit($record))
+                ->icon(fn ($livewire) => $shown($livewire) ? 'heroicon-o-eye-slash' : 'heroicon-o-eye')
+                ->label(fn ($livewire) => $shown($livewire) ? 'Приховати' : 'Показати')
+                ->action(function ($livewire, Prro $record, Forms\Get $get, Forms\Set $set) use ($field, $shown) {
+                    abort_unless($livewire instanceof Pages\EditPrro && $record->provider === 'checkbox'
+                        && static::canEdit($record), 403);
+
+                    $reveal = ! $shown($livewire);
+                    $livewire->visibleSecrets[$field] = $reveal;
+                    if ($reveal && blank($get($field))) {
+                        $set($field, $record->{$field});
+                    } elseif (! $reveal && $get($field) === $record->{$field}) {
+                        $set($field, null);
+                    }
+                }));
+    }
+
     public static function form(Form $form): Form
     {
         return $form->schema([
@@ -80,18 +112,8 @@ class PrroResource extends Resource
                         ->afterStateUpdated(fn ($state, Forms\Set $set) => $set('is_test', $state === 'checkbox')),
                     Forms\Components\Toggle::make('is_test')->label('Тестовий ПРРО')->default(fn (Forms\Get $get) => $get('provider') === 'checkbox')
                         ->helperText('Для Checkbox режим має збігатися з реальною касою.'),
-                    Forms\Components\TextInput::make('checkbox_license')->label('Ліцензійний ключ Checkbox')
-                        ->placeholder(fn (?Prro $record) => filled($record?->getRawOriginal('checkbox_license'))
-                            ? 'Ключ збережено. Введіть новий лише для заміни.'
-                            : 'Введіть ліцензійний ключ')
-                        ->password()->autocomplete('new-password')->dehydrated(fn ($state) => filled($state))
-                        ->required(fn (?Prro $record) => ! $record)->visible(fn (Forms\Get $get) => $get('provider') === 'checkbox'),
-                    Forms\Components\TextInput::make('checkbox_pin')->label('PIN касира')
-                        ->placeholder(fn (?Prro $record) => filled($record?->getRawOriginal('checkbox_pin'))
-                            ? 'PIN збережено. Введіть новий лише для заміни.'
-                            : 'Введіть PIN касира')
-                        ->password()->autocomplete('new-password')->dehydrated(fn ($state) => filled($state))
-                        ->required(fn (?Prro $record) => ! $record)->visible(fn (Forms\Get $get) => $get('provider') === 'checkbox'),
+                    static::checkboxSecret('checkbox_license', 'Ліцензійний ключ Checkbox'),
+                    static::checkboxSecret('checkbox_pin', 'PIN касира'),
                     Forms\Components\TextInput::make('checkbox_tax')->label('Код податку Checkbox')->integer()->minValue(0)->maxValue(65535)
                         ->visible(fn (Forms\Get $get) => $get('provider') === 'checkbox'),
                     Forms\Components\Toggle::make('checkbox_sms')->label('Надіслати SMS через Checkbox')
