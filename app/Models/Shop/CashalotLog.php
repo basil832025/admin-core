@@ -21,6 +21,13 @@ class CashalotLog extends Model
         $query->where(fn ($q) => $q->where('operation', 'return')->orWhere('payment_type', 'Cashalot return'));
     }
 
+    public function canInspectRejection(): bool
+    {
+        return $this->provider === 'checkbox' && $this->status === 'failed'
+            && $this->prro_id && $this->external_id
+            && in_array($this->response_payload['status'] ?? '', ['ERROR', 'CANCELLED'], true);
+    }
+
     public static function allowed(string $permission): bool
     {
         $user = auth('admin')->user();

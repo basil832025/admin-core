@@ -54,8 +54,8 @@ final class CheckboxApiClient
             $code = $response->status();
             if (! $response->successful()) {
                 $error = "Checkbox: HTTP {$code} [{$path}]";
-                if ($path === 'shifts' && $body !== null) {
-                    $reason = $this->shiftError($response->json());
+                if ($path === 'shifts' || str_starts_with($path, 'receipts/')) {
+                    $reason = $this->apiError($response->json());
                     if ($reason !== '') {
                         $error .= ' — '.$reason;
                     }
@@ -70,6 +70,11 @@ final class CheckboxApiClient
                 throw new RuntimeException('Checkbox: некоректна відповідь');
             }
             $status = in_array($data['status'] ?? '', ['ERROR', 'CANCELLED'], true) ? 'failed' : 'success';
+
+            if ($status === 'failed' && str_starts_with($path, 'receipts/')) {
+                $error = $this->apiError($data) ?: null;
+                $data['ErrorMessage'] = $error;
+            }
 
             return $data;
         } finally {
@@ -92,12 +97,12 @@ final class CheckboxApiClient
         }
     }
 
-    private function shiftError(mixed $data): string
+    private function apiError(mixed $data): string
     {
         if (! is_array($data)) {
             return '';
         }
-        $message = $data['message'] ?? $data['detail'] ?? $data['error'] ?? null;
+        $message = data_get($data, 'transaction.response_error_message') ?? $data['message'] ?? $data['detail'] ?? $data['error'] ?? null;
         if (is_array($message)) {
             $message = $message['message'] ?? $message[0]['msg'] ?? null;
         }

@@ -13,6 +13,26 @@ class ViewCashalotLog extends ViewRecord
 {
     protected static string $resource = CashalotLogResource::class;
 
+    protected function getHeaderActions(): array
+    {
+        return [
+            \Filament\Actions\Action::make('inspectRejection')
+                ->label('Перевірити причину відмови')
+                ->visible(fn () => $this->record->canInspectRejection()
+                    && \App\Models\Shop\CashalotLog::allowed('fiscal_retry'))
+                ->action(function () {
+                    abort_unless(\App\Models\Shop\CashalotLog::allowed('fiscal_retry'), 403);
+                    try {
+                        $reason = app(\App\Services\FiscalizationService::class)->inspectRejection($this->record);
+                        $this->record->refresh();
+                        \Filament\Notifications\Notification::make()->title('Checkbox')->body(e($reason))->warning()->send();
+                    } catch (\Throwable) {
+                        \Filament\Notifications\Notification::make()->title('Перевірте журнал команд та чек у Checkbox')->danger()->send();
+                    }
+                }),
+        ];
+    }
+
     public function infolist(Infolist $infolist): Infolist
     {
         return $infolist

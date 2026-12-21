@@ -179,7 +179,7 @@ final class FiscalizationService extends CashalotFiscalService
                     $number = $result['fiscal_code'] ?? null;
                     $url = $result['tax_url'] ?? null;
                     $code = $state;
-                    $result = array_intersect_key($result, array_flip(['id', 'status', 'fiscal_code', 'fiscal_date', 'total_sum', 'tax_url', 'shift_id', 'is_test']));
+                    $result = array_intersect_key($result, array_flip(['id', 'status', 'fiscal_code', 'fiscal_date', 'total_sum', 'tax_url', 'shift_id', 'is_test', 'ErrorMessage']));
                 } else {
                     $config = app(PrroConfigService::class)->getForCashalot($register);
                     if (! config('cashalot.enabled') || $config['numfiscal'] !== $log->register_number
@@ -220,6 +220,27 @@ final class FiscalizationService extends CashalotFiscalService
                 }
             }
         });
+    }
+
+    public function inspectRejection(CashalotLog $log): string
+    {
+        $log->refresh();
+        if (! $log->canInspectRejection()) {
+            throw new LogicException('Receipt cannot be inspected.');
+        }
+        $client = new CheckboxApiClient($this->registerFor($log));
+        $info = $client->connect();
+        $result = $client->request('receipts/'.$log->external_id);
+        if (($result['id'] ?? null) !== $log->external_id
+            || ($result['cash_register_id'] ?? $info['id']) !== $info['id']
+            || ! in_array($result['status'] ?? '', ['ERROR', 'CANCELLED'], true)) {
+            throw new LogicException('Check the receipt in Checkbox.');
+        }
+        $reason = $result['ErrorMessage'] ?? 'Checkbox: ERROR';
+        $log->update(['error_message' => $reason]);
+        $this->attempt($log, 'verify', 'failed');
+
+        return $reason;
     }
 
     private function claim(CashalotLog $log): bool
