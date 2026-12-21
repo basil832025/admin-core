@@ -229,4 +229,23 @@ final class FiscalizationTest extends TestCase
         self::assertSame('legacy-password', $config['password']);
         self::assertSame('legacy-cert', $config['certificate']);
     }
+
+    public function test_open_shift_rejection_is_visible_without_credentials(): void
+    {
+        Http::fake([
+            '*/signinPinCode' => Http::response(['access_token' => 'demo-token']),
+            '*/cash-registers/info' => Http::response(['id' => 'reg', 'fiscal_number' => '123', 'is_test' => true]),
+            '*/cashier/shift' => Http::response(null, 204),
+            '*/shifts' => Http::response(['message' => 'Касу заблоковано demo-license demo-pin demo-token', 'private' => 'hidden'], 400),
+        ]);
+        try {
+            (new \App\Services\CheckboxApiClient($this->register))->command('OpenShift');
+            self::fail('Expected Checkbox rejection');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('Касу заблоковано', $e->getMessage());
+            self::assertStringNotContainsString('demo-', $e->getMessage());
+            self::assertSame($e->getMessage(), CashalotCommandLog::where('command', 'shifts')->sole()->error_message);
+            self::assertStringNotContainsString('hidden', CashalotCommandLog::all()->toJson());
+        }
+    }
 }

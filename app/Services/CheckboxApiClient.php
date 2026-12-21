@@ -38,6 +38,7 @@ final class CheckboxApiClient
         $status = 'failed';
         $code = null;
         $data = [];
+        $error = null;
         try {
             $http = Http::acceptJson()->asJson()->timeout(15)->connectTimeout(5)
                 ->withoutRedirecting()->withHeaders([
@@ -52,7 +53,14 @@ final class CheckboxApiClient
             $response = $body === null ? $http->get($url) : $http->post($url, $body);
             $code = $response->status();
             if (! $response->successful()) {
-                throw new RuntimeException("Checkbox: HTTP {$code} [{$path}]");
+                $error = "Checkbox: HTTP {$code} [{$path}]";
+                if ($path === 'shifts' && $body !== null) {
+                    $reason = $this->shiftError($response->json());
+                    if ($reason !== '') {
+                        $error .= ' — '.$reason;
+                    }
+                }
+                throw new RuntimeException($error);
             }
             $data = $response->json();
             if ($data === null && ($code === 204 || trim($response->body()) === 'null')) {
@@ -73,15 +81,34 @@ final class CheckboxApiClient
                 'command' => $path, 'status' => $status,
                 'request_payload' => array_intersect_key($body ?? [], array_flip(['id', 'payment', 'related_receipt_id'])),
                 'response_payload' => is_array($data) ? array_intersect_key($data, array_flip([
-                    'id', 'status', 'fiscal_code', 'online', 'is_test', 'has_shift', 'type', 'total_sum',
+                    'id', 'status', 'fiscal_code', 'online', 'is_test', 'has_shift', 'shift_open_possibility', 'type', 'total_sum',
                 ])) : [],
                 'error_code' => $status === 'failed' ? ($data['status'] ?? 'HTTP_'.($code ?? 'UNKNOWN')) : null,
                 'result_num_fiscal' => $data['fiscal_code'] ?? null,
                 'shift_id' => $data['shift_id'] ?? (str_starts_with($path, 'shifts') ? ($data['id'] ?? null) : null),
-                'error_message' => $status === 'failed' ? 'Checkbox: '.$path.' ('.($code ?? 'connection').')' : null,
+                'error_message' => $error ?? ($status === 'failed' ? 'Checkbox: '.$path.' ('.($code ?? 'connection').')' : null),
                 'duration_ms' => (int) ((microtime(true) - $start) * 1000),
             ]);
         }
+    }
+
+    private function shiftError(mixed $data): string
+    {
+        if (! is_array($data)) {
+            return '';
+        }
+        $message = $data['message'] ?? $data['detail'] ?? $data['error'] ?? null;
+        if (is_array($message)) {
+            $message = $message['message'] ?? $message[0]['msg'] ?? null;
+        }
+        if (! is_string($message)) {
+            return '';
+        }
+        $secrets = array_filter([$this->token, $this->register->checkbox_license, $this->register->checkbox_pin], 'strlen');
+        $message = str_replace($secrets, '***', $message);
+        $message = preg_replace('/(?:bearer|token|password|pin|license.key|пароль|пін)\s*[:=]?\s*\S+|[a-z0-9_.-]{32,}/iu', '***', $message);
+
+        return Str::limit(Str::squish(strip_tags($message)), 400);
     }
 
     private function shift(): array
@@ -116,14 +143,17 @@ final class CheckboxApiClient
 
     public function command(string $action, array $state = []): array
     {
-        $this->connect();
+        $info = $this->connect();
         if ($action === 'TransactionsRegistrarState') {
             $cashier = $this->request('cashier/me');
             $signature = $this->request('cashier/check-signature');
             $shift = $this->shift();
 
             return ['cashier' => $cashier['full_name'], 'signature' => $signature['type'] ?? null,
-                'online' => $signature['online'] ?? false, 'status' => $shift['status'] ?? 'CLOSED'];
+                'online' => $signature['online'] ?? false,
+                'shift_open_possibility' => $signature['shift_open_possibility'] ?? null,
+                'has_shift' => $info['has_shift'] ?? null,
+                'status' => $shift['status'] ?? (! empty($info['has_shift']) ? 'OTHER_SHIFT' : 'CLOSED')];
         }
         if ($action === 'OpenShift') {
             $result = $this->ensureOpen();
