@@ -176,10 +176,14 @@ final class FiscalizationService extends CashalotFiscalService
                         'ERROR', 'CANCELLED' => 'failed',
                         default => 'unknown',
                     };
+                    if ($status === 'failed') {
+                        $result = array_replace($result, $client->rejectionDetails($result));
+                    }
                     $number = $result['fiscal_code'] ?? null;
                     $url = $result['tax_url'] ?? null;
                     $code = $state;
-                    $result = array_intersect_key($result, array_flip(['id', 'status', 'fiscal_code', 'fiscal_date', 'total_sum', 'tax_url', 'shift_id', 'is_test', 'ErrorMessage']));
+                    $diagnostics = $status === 'failed' ? ['transaction' => $result['transaction']] : [];
+                    $result = $diagnostics + array_intersect_key($result, array_flip(['id', 'status', 'fiscal_code', 'fiscal_date', 'total_sum', 'tax_url', 'shift_id', 'is_test', 'ErrorMessage']));
                 } else {
                     $config = app(PrroConfigService::class)->getForCashalot($register);
                     if (! config('cashalot.enabled') || $config['numfiscal'] !== $log->register_number
@@ -236,8 +240,10 @@ final class FiscalizationService extends CashalotFiscalService
             || ! in_array($result['status'] ?? '', ['ERROR', 'CANCELLED'], true)) {
             throw new LogicException('Check the receipt in Checkbox.');
         }
-        $reason = $result['ErrorMessage'] ?? 'Checkbox: ERROR';
-        $log->update(['error_message' => $reason]);
+        $details = $client->rejectionDetails($result);
+        $reason = $details['ErrorMessage'];
+        $log->update(['error_message' => $reason,
+            'response_payload' => array_replace($log->response_payload, $details)]);
         $this->attempt($log, 'verify', 'failed');
 
         return $reason;

@@ -97,12 +97,42 @@ final class CheckboxApiClient
         }
     }
 
+    public function rejectionDetails(array $receipt): array
+    {
+        $transaction = is_array($receipt['transaction'] ?? null) ? $receipt['transaction'] : [];
+        $id = $transaction['id'] ?? $receipt['transaction_id'] ?? null;
+        $reason = $receipt['ErrorMessage'] ?? '';
+        $fallback = 'Checkbox не повернув текст причини.';
+        if (! $reason && is_string($id) && Str::isUuid($id)) {
+            try {
+                $details = $this->request('transactions/'.$id);
+                if (($details['id'] ?? null) === $id) {
+                    $transaction = $details;
+                    $reason = $this->apiError($details);
+                } else {
+                    $fallback = 'Checkbox повернув інший ID транзакції.';
+                }
+            } catch (\Throwable) {
+                $fallback = 'Не вдалося отримати транзакцію. Перевірте журнал команд ПРРО.';
+            }
+        } elseif (! $reason) {
+            $fallback = 'Checkbox не повернув ID транзакції. Передайте ID чека підтримці Checkbox.';
+        }
+        $diagnostics = array_filter([
+            'id' => is_string($id) && Str::isUuid($id) ? $id : null,
+            'status' => $transaction['status'] ?? null,
+            'response_status' => $transaction['response_status'] ?? null,
+        ], fn ($value) => is_string($value) && strlen($value) <= 80);
+
+        return ['transaction' => $diagnostics, 'ErrorMessage' => $reason ?: $fallback];
+    }
+
     private function apiError(mixed $data): string
     {
         if (! is_array($data)) {
             return '';
         }
-        $message = data_get($data, 'transaction.response_error_message') ?? $data['message'] ?? $data['detail'] ?? $data['error'] ?? null;
+        $message = data_get($data, 'transaction.response_error_message') ?: ($data['response_error_message'] ?? $data['message'] ?? $data['detail'] ?? $data['error'] ?? null);
         if (is_array($message)) {
             $message = $message['message'] ?? $message[0]['msg'] ?? null;
         }

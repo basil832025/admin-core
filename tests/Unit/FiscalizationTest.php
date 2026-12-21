@@ -280,4 +280,24 @@ final class FiscalizationTest extends TestCase
         Http::assertSentCount(3);
         Http::assertNotSent(fn ($r) => str_contains($r->url(), 'receipts/sell'));
     }
+
+    public function test_rejection_reads_separate_checkbox_transaction_without_saving_signed_data(): void
+    {
+        $id = 'b9a84d59-20d6-4391-9535-86bfca29df63';
+        Http::fake([
+            '*/signinPinCode' => Http::response(['access_token' => 'demo-token']),
+            '*/cash-registers/info' => Http::response(['id' => 'reg', 'fiscal_number' => '123', 'is_test' => true]),
+            '*/receipts/old-id' => Http::response(['id' => 'old-id', 'status' => 'ERROR', 'transaction_id' => $id]),
+            '*/transactions/'.$id => Http::response(['id' => $id, 'response_status' => 'REJECTED',
+                'response_error_message' => 'Reason demo-token', 'response_data' => 'hidden']),
+        ]);
+        $log = CashalotLog::create(['provider' => 'checkbox', 'status' => 'failed', 'shop_order_id' => 12,
+            'prro_id' => $this->register->id, 'register_number' => '123', 'external_id' => 'old-id',
+            'response_payload' => ['status' => 'ERROR']]);
+        self::assertSame('Reason ***', (new FiscalizationService)->inspectRejection($log));
+        self::assertSame('REJECTED', $log->fresh()->response_payload['transaction']['response_status']);
+        self::assertStringNotContainsString('hidden', $log->fresh()->toJson().CashalotCommandLog::all()->toJson());
+        Http::assertSent(fn ($r) => $r->method() === 'GET' && str_ends_with($r->url(), 'transactions/'.$id));
+        Http::assertNotSent(fn ($r) => str_contains($r->url(), 'receipts/sell'));
+    }
 }
