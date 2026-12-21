@@ -140,6 +140,17 @@ final class FiscalizationTest extends TestCase
         self::assertStringNotContainsString('hidden-', json_encode(DB::table('bs_cashalot_command_logs')->get()));
     }
 
+    public function test_sevia_carrier_quote_does_not_generate_a_fictitious_discount(): void
+    {
+        config(['project.name' => 'duxi']);
+        $this->fakeCheckbox();
+        $this->order->forceFill(['shipping_method' => 'nova_post', 'shipping_price' => 70, 'shipping_total' => 70]);
+        $log = (new FiscalizationService)->fiscalizePaidOrder($this->order);
+        self::assertCount(1, $log->request_payload['goods']);
+        self::assertSame(500, $log->request_payload['discounts'][0]['value']);
+        self::assertSame(9500, $log->request_payload['payments'][0]['value']);
+    }
+
     public function test_pending_receipt_is_polled_without_another_sale(): void
     {
         Http::fake([
@@ -153,7 +164,9 @@ final class FiscalizationTest extends TestCase
         ]);
         $service = new FiscalizationService;
         $log = $service->fiscalizePaidOrder($this->order);
-        self::assertSame('pending', $log->status, json_encode($log));
+        self::assertSame('success', $log->status, json_encode($log));
+        self::assertSame('C123', $log->num_fiscal);
+        self::assertSame(1, CashalotCommandLog::where('command', 'receipts/'.$log->external_id)->count());
         $service->process($log);
         self::assertSame('success', $log->status);
         self::assertSame(1, CashalotCommandLog::where('command', 'shifts')->count());

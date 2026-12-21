@@ -152,6 +152,14 @@ final class FiscalizationService extends CashalotFiscalService
                         }
                         $sent = true;
                         $result = $client->request('receipts/sell', $log->request_payload);
+                        // Only read the submitted receipt. The scheduler handles longer waits.
+                        foreach ([400000, 800000, 1200000] as $delay) {
+                            if (($result['status'] ?? null) !== 'CREATED' || ($result['id'] ?? null) !== $log->external_id) {
+                                break;
+                            }
+                            usleep($delay);
+                            $result = $client->request('receipts/'.$log->external_id);
+                        }
                     } else {
                         $result = $client->request('receipts/'.$log->external_id);
                     }

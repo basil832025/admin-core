@@ -13,21 +13,29 @@ class LiqPayService
         protected string $privateKey,
         protected bool $sandbox,
         protected ?string $publicBaseUrl,
-    ) {}
+        protected int $apiVersion = 3,
+    ) {
+        if (! in_array($this->apiVersion, [3, 7], true)) {
+            throw new \InvalidArgumentException('LIQPAY_API_VERSION must be 3 or 7.');
+        }
+    }
 
     public static function make(): self
     {
         return new self(
-            config('liqpay.public_key'),
-            config('liqpay.private_key'),
+            trim((string) config('liqpay.public_key')),
+            trim((string) config('liqpay.private_key')),
             (bool) config('liqpay.sandbox'),
             config('liqpay.public_base_url') ? rtrim((string) config('liqpay.public_base_url'), '/') : null,
+            (int) config('liqpay.api_version', 3),
         );
     }
 
     protected function client(): LiqPay
     {
-        return new LiqPay($this->publicKey, $this->privateKey);
+        return $this->apiVersion === 7
+            ? new LiqPayV7Client($this->publicKey, $this->privateKey)
+            : new LiqPay($this->publicKey, $this->privateKey);
     }
 
     public function formForOrder(Order $order, string $lang = 'uk'): string
@@ -54,7 +62,7 @@ class LiqPayService
             'currency' => 'UAH',
             'description' => $description,
             'order_id' => 'order_' . $order->id,
-            'version' => '3',
+            'version' => $this->apiVersion === 3 ? '3' : 7,
             'result_url' => $this->routeUrl($resultRoute[0], $resultRoute[1]),
             'server_url' => $this->routeUrl('liqpay.callback'),
             'language' => $lang,
@@ -80,7 +88,7 @@ class LiqPayService
     {
         $response = $this->client()->api('request', [
             'action' => 'status',
-            'version' => 3,
+            'version' => $this->apiVersion,
             'order_id' => 'order_' . $order->id,
         ]);
 
@@ -89,10 +97,7 @@ class LiqPayService
 
     public function decodeCallback(string $data, string $signature): array
     {
-        $expected = base64_encode(sha1(
-            $this->privateKey . $data . $this->privateKey,
-            true
-        ));
+        $expected = $this->client()->str_to_sign($this->privateKey.$data.$this->privateKey);
 
         if (! hash_equals($expected, $signature)) {
             throw new \RuntimeException('Invalid LiqPay signature');

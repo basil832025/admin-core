@@ -127,7 +127,11 @@ abstract class CashalotFiscalService
         }
         $shippingAmount = round(max(0, $shippingAmount), 2);
 
-        if ($shippingAmount > 0) {
+        // Sevia customers pay Nova Post separately. Its quote is not a sale or a discount.
+        $paidToCarrier = in_array(config('project.name'), ['duxi', 'sevia'], true)
+            && $order->shipping_method === 'nova_post';
+
+        if ($shippingAmount > 0 && ! $paidToCarrier) {
             $items[] = [
                 'NAME' => 'Доставка',
                 'UNITCD' => 2009,
