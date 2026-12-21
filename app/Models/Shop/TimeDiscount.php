@@ -135,7 +135,7 @@ class TimeDiscount extends Model
 
         // матч по конкретным товарам
         if ($hasProds && $this->products()
-                ->whereIn('bs_shop_products.id', $ids)
+                ->whereKey($ids)
                 ->exists()
         ) {
             return true;
