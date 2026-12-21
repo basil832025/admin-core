@@ -49,6 +49,13 @@ class OrderClientMail extends Mailable
     {
         app()->setLocale($this->mailLocale);
 
+        if (in_array(config('project.name'), ['duxi', 'sevia'], true)) {
+            return new Content(
+                view: project_mail_view('order-client'),
+                text: project_mail_view('order-client-text'),
+            );
+        }
+
         return new Content(
             markdown: project_mail_view('order-client'),
         );

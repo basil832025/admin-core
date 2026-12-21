@@ -140,6 +140,28 @@ final class FiscalizationTest extends TestCase
         self::assertStringNotContainsString('hidden-', json_encode(DB::table('bs_cashalot_command_logs')->get()));
     }
 
+    public function test_sevia_bottle_is_a_separate_good_and_shipping_is_excluded(): void
+    {
+        config(['project.name' => 'duxi']);
+        $options = [(object) ['id' => 8, 'price' => 5, 'title' => 'Standard'],
+            (object) ['id' => 9, 'price' => 10, 'title' => 'Premium']];
+        $meta = \App\Services\SeviaBottles::resolve([], $options);
+        self::assertSame(8, $meta['bottle_id']);
+        self::assertSame(10.0, \App\Services\SeviaBottles::resolve(['bottle_id' => 9, 'bottle_price' => 1], $options)['bottle_price']);
+        $this->fakeCheckbox();
+        $item = $this->order->items->first();
+        $item->forceFill(['qty' => 1, 'unit_price' => 90]);
+        $bottle = clone $item;
+        $bottle->forceFill(['title' => $meta['bottle_title'], 'unit_price' => $meta['bottle_price'], 'product_id' => 8]);
+        $this->order->items->push($bottle);
+        $this->order->forceFill(['shipping_method' => 'nova_post', 'shipping_price' => 70]);
+        $payload = (new FiscalizationService)->fiscalizePaidOrder($this->order)->request_payload;
+        self::assertCount(2, $payload['goods']);
+        self::assertSame(500, $payload['goods'][1]['good']['price']);
+        self::assertEmpty($payload['discounts'] ?? []);
+        self::assertSame(9500, $payload['payments'][0]['value']);
+    }
+
     public function test_sevia_carrier_quote_does_not_generate_a_fictitious_discount(): void
     {
         config(['project.name' => 'duxi']);

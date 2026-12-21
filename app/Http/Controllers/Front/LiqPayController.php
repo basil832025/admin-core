@@ -12,6 +12,7 @@ use App\Services\ScheduleV2Service;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentMethodEnum;
 use App\Mail\OrderClientMail;
+use App\Services\SeviaOrderConfirmation;
 use App\Mail\OrderNotificationMail;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -158,8 +159,12 @@ class LiqPayController extends Controller
                             'trace'    => $e->getTraceAsString(),
                         ]);
                     }
+                }
 
-                    try {
+                try {
+                    if (in_array(config('project.name'), ['duxi', 'sevia'], true)) {
+                        SeviaOrderConfirmation::send($order, retryOnly: $wasAlreadyFinalized);
+                    } elseif (! $wasAlreadyFinalized) {
                         $order->loadMissing(['clients']);
                         $clientEmail = trim((string) ($order->clients?->email ?? ''));
 
@@ -170,12 +175,12 @@ class LiqPayController extends Controller
                                 Mail::to($clientEmail)->locale('uk')->send(new OrderClientMail($order, 'uk'));
                             }
                         }
-                    } catch (\Throwable $e) {
-                        Log::error('LiqPay callback: failed to send client order email', [
-                            'order_id' => $order->id,
-                            'error' => $e->getMessage(),
-                        ]);
                     }
+                } catch (\Throwable $e) {
+                    Log::error('LiqPay callback: failed to send client order email', [
+                        'order_id' => $order->id,
+                        'error' => $e->getMessage(),
+                    ]);
                 }
 
                 try {

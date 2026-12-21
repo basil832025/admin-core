@@ -2,10 +2,13 @@
 // app/Http/Controllers/Auth/ClientAuthController.php
 namespace App\Http\Controllers\Auth;
 
+use App\Services\SeviaBottles;
+
 use App\Enums\OrderStatus;
 use App\Enums\PaymentMethodEnum;
 use App\Http\Controllers\Controller;
 use App\Mail\OrderClientMail;
+use App\Services\SeviaOrderConfirmation;
 use App\Mail\OrderNotificationMail;
 use App\Models\Shop\Client;
 use App\Models\Shop\ClientAddress;
@@ -51,6 +54,11 @@ class ClientAuthController extends Controller
 
         $client = $this->guard()->user();
         $cartInfo = app(\App\Services\CartService::class)->info();
+        if (! empty($cartInfo['items']) && ($options = SeviaBottles::checkoutOptions()) !== null) {
+            foreach ($cartInfo['items'] as $key => $row) {
+                $cartInfo['items'][$key]['meta'] = SeviaBottles::resolve((array) ($row['meta'] ?? []), $options);
+            }
+        }
         $clientFirstName = $this->firstName((string) ($client?->name ?? ''));
         $clientSurname = trim((string) ($client?->surname ?? ''));
         if ($client) {
@@ -570,6 +578,10 @@ class ClientAuthController extends Controller
     private function sendClientOrderConfirmation(Order $order, bool $force = false): bool
     {
         try {
+            if (in_array(config('project.name'), ['duxi', 'sevia'], true)) {
+                return SeviaOrderConfirmation::send($order, $force);
+            }
+
             $order->loadMissing(['clients']);
             $clientEmail = trim((string) ($order->clients?->email ?? ''));
 
@@ -747,6 +759,7 @@ class ClientAuthController extends Controller
     {
         $order->loadMissing(['items']);
 
+        $options = SeviaBottles::checkoutOptions();
         $items = $order->items;
         $items
             ->filter(fn (OrderItem $item): bool => data_get($item->meta, 'line_type') === 'bottle')
@@ -755,8 +768,9 @@ class ClientAuthController extends Controller
 
         $items
             ->filter(fn (OrderItem $item): bool => data_get($item->meta, 'line_type') !== 'bottle')
-            ->each(function (OrderItem $item) use ($order): void {
+            ->each(function (OrderItem $item) use ($order, $options): void {
                 $meta = is_array($item->meta) ? $item->meta : [];
+                $meta = SeviaBottles::resolve($meta, $options);
                 $bottleProductId = (int) ($meta['bottle_id'] ?? 0);
                 $bottlePrice = (float) ($meta['bottle_price'] ?? 0);
 
