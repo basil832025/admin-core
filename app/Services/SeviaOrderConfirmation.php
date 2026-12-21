@@ -42,7 +42,12 @@ final class SeviaOrderConfirmation
 
             Cache::put($key, true, now()->addDays(30));
             Cache::forget($key . ':failed');
-            Log::info('Sevia client confirmation: accepted by transport', $context);
+            Log::info('Sevia client confirmation: accepted by transport', $context + [
+                'message_id' => $sent->getMessageId(),
+                'mailer' => config('mail.default'),
+                'recipient_matches_client' => collect($sent->getEnvelope()->getRecipients())
+                    ->contains(fn ($address) => strcasecmp($address->getAddress(), $email) === 0),
+            ]);
 
             return true;
         } finally {
