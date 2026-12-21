@@ -3292,7 +3292,7 @@ class OrderResource extends Resource
                     }),
 
                 Action::make('resendSeviaConfirmation')
-                    ->label('Повторити лист клієнту')
+                    ->label('Повторити лист клієнту (тест)')
                     ->icon('heroicon-o-envelope')
                     ->visible(fn (Order $record): bool => static::canResendSeviaConfirmation($record))
                     ->requiresConfirmation()
@@ -3302,13 +3302,10 @@ class OrderResource extends Resource
                     ->modalSubmitActionLabel('Надіслати лист')
                     ->action(function (Order $record): void {
                         abort_unless(static::canResendSeviaConfirmation($record), 403);
-                        if (! filter_var(trim((string) $record->clients?->email), FILTER_VALIDATE_EMAIL)) {
-                            Notification::make()->danger()->title('Перевірте email клієнта')->send();
-                            return;
-                        }
+                        $attemptId = (string) \Illuminate\Support\Str::uuid();
 
                         try {
-                            $sent = \App\Services\SeviaOrderConfirmation::send($record, force: true);
+                            $sent = \App\Services\SeviaOrderConfirmation::send($record, force: true, attemptId: $attemptId);
                         } catch (\Throwable $e) {
                             report($e);
                             $sent = false;
@@ -3316,10 +3313,10 @@ class OrderResource extends Resource
 
                         if ($sent) {
                             Notification::make()->success()->title('Поштовий сервіс прийняв лист')
-                                ->body($record->clients->email)->send();
+                                ->body("{$record->clients->email} · ID спроби $attemptId")->persistent()->send();
                         } else {
                             Notification::make()->danger()->title('Відправлення не підтверджено')
-                                ->body('Перевірте журнал сервера. Можливо, лист уже відправляється.')->send();
+                                ->body("Перевірте email клієнта та журнал сервера. ID спроби $attemptId")->persistent()->send();
                         }
                     }),
                 EditAction::make(),
@@ -3537,6 +3534,7 @@ class OrderResource extends Resource
     private static function canResendSeviaConfirmation(Order $record): bool
     {
         return in_array(config('project.name'), ['duxi', 'sevia'], true)
+            && request()->getHost() === 'test.sevia.com.ua'
             && $record->payment === PaymentMethodEnum::LIQPAY
             && filled($record->paid_at)
             && $record->status !== \App\Enums\OrderStatus::Cancelled

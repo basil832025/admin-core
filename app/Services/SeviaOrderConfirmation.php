@@ -10,20 +10,24 @@ use Illuminate\Support\Facades\Mail;
 
 final class SeviaOrderConfirmation
 {
-    public static function send(Order $order, bool $force = false, bool $retryOnly = false): bool
+    public static function send(Order $order, bool $force = false, bool $retryOnly = false, ?string $attemptId = null): bool
     {
         $key = 'order_client_mail_sent:' . config('project.name') . ':' . $order->id;
-        $context = ['order_id' => $order->id];
+        $context = ['order_id' => $order->id, 'attempt_id' => $attemptId ?? (string) \Illuminate\Support\Str::uuid()];
+        Log::info('Sevia client confirmation: requested', $context + ['force' => $force, 'retry_only' => $retryOnly]);
         $lock = Cache::lock($key . ':lock', 180);
         if (! $lock->get()) {
+            Log::warning('Sevia client confirmation: send already in progress', $context);
             return false;
         }
 
         try {
             if (! $force && Cache::has($key)) {
+                Log::info('Sevia client confirmation: already sent', $context);
                 return true;
             }
             if ($retryOnly && ! Cache::has($key . ':failed')) {
+                Log::info('Sevia client confirmation: no failed attempt to retry', $context);
                 return false;
             }
 
@@ -50,6 +54,9 @@ final class SeviaOrderConfirmation
             ]);
 
             return true;
+        } catch (\Throwable $e) {
+            Log::error('Sevia client confirmation: exception', $context + ['exception_class' => $e::class]);
+            throw $e;
         } finally {
             $lock->release();
         }
