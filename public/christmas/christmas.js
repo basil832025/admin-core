@@ -4,7 +4,7 @@
     enabled: true,
     start: '2026-12-07T00:00:00+02:00',
     end: '2027-01-15T00:00:00+02:00',
-    header: true,
+    header: false,
     garland: false,
     logo: false,
     title: false,
