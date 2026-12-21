@@ -1,0 +1,267 @@
+<?php
+
+namespace App\Services;
+
+use App\Mail\CashalotReceiptMail;
+use App\Models\Shop\CashalotLog;
+use App\Models\Shop\Order;
+use App\Models\Shop\Prro;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
+use LogicException;
+use Throwable;
+
+final class FiscalizationService extends CashalotFiscalService
+{
+    public function fiscalizePaidOrder(Order $order, ?array $payload = null): ?CashalotLog
+    {
+        return $this->prepare($order, $payload ?? [], Prro::automatic());
+    }
+
+    public function fiscalizeOfflinePaidOrder(Order $order, ?Prro $register = null): ?CashalotLog
+    {
+        return $this->prepare($order, [], $register ?? Prro::automatic(), null, auth('admin')->id());
+    }
+
+    public function fiscalizeReturnCheck(Order $order, CashalotLog $sourceLog, ?int $userId = null): ?CashalotLog
+    {
+        if ($sourceLog->shop_order_id != $order->id || $sourceLog->status !== 'success'
+            || $sourceLog->operation === 'return' || $sourceLog->payment_type === 'Cashalot return') {
+            throw new LogicException('Потрібен успішний чек продажу цього замовлення.');
+        }
+        if (! $sourceLog->prro_id) {
+            throw new LogicException('Для історичного чека спочатку підтвердьте касу продажу.');
+        }
+
+        return $this->prepare($order, [], $this->registerFor($sourceLog), $sourceLog, $userId);
+    }
+
+    private function registerFor(CashalotLog $log): ?Prro
+    {
+        $register = $log->prro_id ? Prro::findOrFail($log->prro_id) : null;
+        if ($register && (! $register->is_active || $register->provider !== $log->provider
+            || $register->prro_number !== $log->register_number)) {
+            throw new LogicException('Перевірте вихідну касу ПРРО.');
+        }
+
+        return $register;
+    }
+
+    private function prepare(Order $order, array $payment, ?Prro $register, ?CashalotLog $sale = null, ?int $actor = null): ?CashalotLog
+    {
+        $provider = $register?->provider ?? 'cashalot';
+        if (! $register && Prro::exists()) {
+            throw new LogicException('Оберіть активний ПРРО для сайту.');
+        }
+        if ($provider === 'cashalot' && ! config('cashalot.enabled')) {
+            return null;
+        }
+        if (! in_array($provider, ['checkbox', 'cashalot'], true) || ($register && ! $register->is_active)) {
+            throw new LogicException('Невідома або неактивна каса.');
+        }
+        if ($sale && $provider === 'cashalot' && round((float) $sale->check_sum, 2) !== $this->resolveCheckSum($order)) {
+            throw new LogicException('Сума замовлення змінилася після продажу. Перевірте оригінал чека.');
+        }
+        $operation = $sale ? 'return' : 'sale';
+        // Lock only while reserving the operation. Network calls must follow commit.
+        $log = DB::transaction(function () use ($order, $payment, $register, $sale, $actor, $provider, $operation) {
+            Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $query = $order->cashalotLogs();
+            $existing = ($sale ? $query->returns() : $query->sales())
+                ->where('status', '!=', 'skipped')->orderByRaw("CASE WHEN status = 'success' THEN 0 ELSE 1 END")
+                ->latest('id')->first();
+            if ($existing) {
+                return $existing;
+            }
+            $uuid = (string) Str::uuid();
+            $order->loadMissing('items.product');
+            $check = $sale ? null : $this->buildRequestPayload($order, $payment);
+            if (! $sale && $provider === 'checkbox') {
+                $codes = $order->items->filter(fn ($item) => $item->qty > 0)->values();
+                foreach ($check['CHECKBODY'] as $i => &$position) {
+                    $item = $codes->get($i);
+                    $position['CODE'] = $item?->sku ?: ($item?->product_id ?: $item?->id);
+                }
+                unset($position);
+            }
+            $test = $sale ? (bool) $sale->test_mode : ($register?->is_test || $check['CHECKHEAD']['TESTING']);
+            $validationError = null;
+            if (! $sale && isset($payment['amount']) && ($payment['paytype'] ?? '') !== 'payparts'
+                && ((int) round((float) $payment['amount'] * 100) !== (int) round($this->resolveCheckSum($order) * 100)
+                    || strtoupper((string) ($payment['currency'] ?? 'UAH')) !== 'UAH')) {
+                $validationError = 'Сума або валюта оплати не збігається із замовленням.';
+            }
+            if ($provider === 'checkbox') {
+                try {
+                    $body = $sale ? CheckboxReceipt::refund($sale, $uuid)
+                        : CheckboxReceipt::sale($check, $register, $uuid, $payment);
+                } catch (LogicException $e) {
+                    $body = [];
+                    $validationError = $e->getMessage();
+                }
+            } else {
+                $body = $sale ? $this->buildReturnCheckPayload($order, $sale, $sale->request_payload ?? []) : $check;
+                $body['CHECKHEAD']['TESTING'] = $test;
+            }
+
+            return CashalotLog::create([
+                'shop_order_id' => $order->id, 'liqpay_log_id' => $sale?->liqpay_log_id ?? $order->lastLiqpayLog?->id,
+                'provider' => $provider, 'prro_id' => $register?->id, 'operation' => $operation,
+                'register_number' => $register?->prro_number ?? config('cashalot.numfiscal'),
+                'external_id' => $uuid, 'source_id' => $sale?->id, 'operator_id' => $actor,
+                'status' => $validationError ? 'failed' : 'queued',
+                'error_message' => $validationError, 'error_code' => $validationError ? 'INVALID_CHECK' : null,
+                'test_mode' => $test, 'request_payload' => $body,
+                'check_sum' => $sale?->check_sum ?? $this->resolveCheckSum($order),
+                'payment_type' => $sale?->payment_type ?? $this->resolvePaymentTypeLabel($order, $payment),
+            ]);
+        });
+        if ($log->status === 'queued') {
+            DB::afterCommit(fn () => $this->process($log));
+        }
+
+        return $log;
+    }
+
+    public function process(CashalotLog $log, bool $manual = false): void
+    {
+        $lock = Cache::lock('fiscal:'.config('project.name').':'.$log->id, 300);
+        $lock->get(function () use ($log, $manual) {
+            $log->refresh();
+            $readOnly = in_array($log->status, ['pending', 'unknown'], true);
+            if (! $log->external_id || ($readOnly && $log->provider !== 'checkbox')
+                || (! $readOnly && ! in_array($log->status, ['queued', 'retry'], true))) {
+                return;
+            }
+            $start = microtime(true);
+            $sent = $readOnly;
+            try {
+                $register = $this->registerFor($log);
+                if ($log->provider === 'checkbox') {
+                    if (! $register || (bool) $log->test_mode !== $register->is_test) {
+                        throw new LogicException('Тестову оплату не можна провести через бойову касу.');
+                    }
+                    $client = new CheckboxApiClient($register);
+                    $info = $client->connect();
+                    if (! $readOnly) {
+                        $client->ensureOpen();
+                        if (! $this->claim($log)) {
+                            return;
+                        }
+                        $sent = true;
+                        $result = $client->request('receipts/sell', $log->request_payload);
+                    } else {
+                        $result = $client->request('receipts/'.$log->external_id);
+                    }
+                    if (($result['id'] ?? '') !== $log->external_id
+                        || ($result['is_test'] ?? $register->is_test) !== $register->is_test
+                        || ($result['cash_register_id'] ?? $info['id']) !== $info['id']) {
+                        throw new LogicException('Відповідь Checkbox для іншого чека або каси.');
+                    }
+                    $state = $result['status'] ?? '';
+                    $status = match ($state) {
+                        'DONE' => filled($result['fiscal_code'] ?? null)
+                            && abs((int) ($result['total_sum'] ?? 0)) === (int) round($log->check_sum * 100) ? 'success' : 'unknown',
+                        'CREATED' => 'pending',
+                        'ERROR', 'CANCELLED' => 'failed',
+                        default => 'unknown',
+                    };
+                    $number = $result['fiscal_code'] ?? null;
+                    $url = $result['tax_url'] ?? null;
+                    $code = $state;
+                    $result = array_intersect_key($result, array_flip(['id', 'status', 'fiscal_code', 'fiscal_date', 'total_sum', 'tax_url', 'shift_id', 'is_test']));
+                } else {
+                    $config = app(PrroConfigService::class)->getForCashalot($register);
+                    if (! config('cashalot.enabled') || $config['numfiscal'] !== $log->register_number
+                        || ! $config['numfiscal'] || ! $config['key'] || ! $config['certificate'] || ! $config['password']) {
+                        throw new LogicException('Перевірте налаштування Cashalot.');
+                    }
+                    $this->api = new CashalotApiClient($config);
+                    $this->credentials = $config;
+                    if (! $this->claim($log)) {
+                        return;
+                    }
+                    $sent = true;
+                    $result = $this->api->registerCheck($log->request_payload, ['uid' => $log->external_id]);
+                    $code = (string) ($result['ErrorCode'] ?? '');
+                    $number = $result['NumFiscal'] ?? null;
+                    $url = $result['Url'] ?? null;
+                    $status = $number || strtolower($code) === 'ok' ? 'success' : 'unknown';
+                }
+                $log->update([
+                    'status' => $status, 'num_fiscal' => $number,
+                    'receipt_url' => is_string($url) && str_starts_with($url, 'https://') ? $url : null,
+                    'response_payload' => $result, 'error_code' => $status === 'success' ? null : $code,
+                    'error_message' => $status === 'success' ? null : ($result['ErrorMessage'] ?? $code),
+                    'fiscalized_at' => $status === 'success' ? now() : null,
+                ]);
+            } catch (Throwable $e) {
+                $log->update(['status' => $sent ? 'unknown' : 'retry', 'error_code' => $sent ? 'VERIFY' : 'PRECHECK',
+                    'error_message' => $e instanceof LogicException || get_class($e) === \RuntimeException::class
+                        ? $e->getMessage() : 'Перевірте доступність ПРРО та журнал команд.']);
+            }
+            $log->update(['duration_ms' => (int) ((microtime(true) - $start) * 1000)]);
+            $this->attempt($log, $readOnly ? 'verify' : ($manual ? 'manual' : 'submit'), $log->status);
+            if ($log->status === 'success' && $log->operation === 'sale') {
+                try {
+                    $this->deliver($log, $client ?? null);
+                } catch (Throwable $e) {
+                    report($e);
+                }
+            }
+        });
+    }
+
+    private function claim(CashalotLog $log): bool
+    {
+        return CashalotLog::whereKey($log->id)->whereIn('status', ['queued', 'retry'])
+            ->update(['status' => 'pending']) === 1;
+    }
+
+    private function attempt(CashalotLog $log, string $action, string $status): void
+    {
+        DB::table('bs_shop_fiscal_attempts')->insert(['receipt_id' => $log->id, 'action' => $action,
+            'status' => $status, 'user_id' => auth('admin')->id()]);
+    }
+
+    private function deliver(CashalotLog $log, ?CheckboxApiClient $client): void
+    {
+        try {
+            $order = $log->order;
+            if (! $client) {
+                $this->sendToConsumer($order, $log, $log->response_payload, (float) $log->check_sum);
+            } elseif ($log->prro->checkbox_sms && ($phone = $this->normalizePhone($order->clients?->phone))) {
+                $client->request('receipts/'.$log->external_id.'/sms', ['phone' => ltrim($phone, '+')]);
+                $log->update(['consumer_status' => 'sent', 'consumer_service_type' => 0,
+                    'consumer_phone' => $phone, 'sent_to_consumer_at' => now()]);
+            } else {
+                $log->update(['consumer_status' => 'skipped']);
+            }
+        } catch (Throwable) {
+            $log->update(['consumer_status' => 'failed']);
+        }
+        $this->email($log);
+    }
+
+    public function email(CashalotLog $log, bool $force = false): void
+    {
+        if ($log->status !== 'success' || (! $force && $log->email_status)) {
+            return;
+        }
+        $order = $log->order;
+        $email = trim((string) $order->clients?->email);
+        $status = 'skipped';
+        if (filter_var($email, FILTER_VALIDATE_EMAIL) && ($log->num_fiscal || $log->receipt_url)) {
+            try {
+                Mail::to($email)->send(new CashalotReceiptMail($order, $log));
+                $status = 'sent';
+            } catch (Throwable) {
+                $status = 'failed';
+            }
+        }
+        $log->update(['email_status' => $status]);
+        $this->attempt($log, 'email', $status);
+    }
+}

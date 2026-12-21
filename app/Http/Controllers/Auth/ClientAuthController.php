@@ -628,6 +628,7 @@ class ClientAuthController extends Controller
 
             $this->sendAdminOrderNotification($order);
             $this->sendClientOrderConfirmation($order);
+            app(\App\Services\FiscalizationService::class)->fiscalizePaidOrder($order, $statusPayload);
         } catch (\Throwable $e) {
             Log::error('Checkout success: failed to sync LiqPay status', [
                 'order_id' => $order->id,

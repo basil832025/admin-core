@@ -5,20 +5,24 @@ namespace App\Filament\Resources\Shop;
 use App\Filament\Resources\Shop\CashalotCommandLogResource\Pages;
 use App\Models\Shop\CashalotCommandLog;
 use Filament\Facades\Filament;
+use Filament\Forms;
+use Filament\Forms\Form;
 use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
-use Filament\Forms;
-use Filament\Forms\Form;
 
 class CashalotCommandLogResource extends Resource
 {
     protected static ?string $model = CashalotCommandLog::class;
 
     protected static ?string $navigationIcon = 'heroicon-o-clipboard-document-list';
-    protected static ?string $navigationLabel = 'Логи Cashalot (команди)';
-    protected static ?string $pluralModelLabel = 'Логи Cashalot (команди)';
+
+    protected static ?string $navigationLabel = 'Журнал команд ПРРО';
+
+    protected static ?string $pluralModelLabel = 'Журнал команд ПРРО';
+
     protected static ?string $navigationGroup = null;
+
     protected static ?int $navigationSort = 98;
 
     protected static function canAccessModule(): bool
@@ -38,6 +42,11 @@ class CashalotCommandLogResource extends Resource
         return static::canAccessModule();
     }
 
+    public static function canView(\Illuminate\Database\Eloquent\Model $record): bool
+    {
+        return static::canAccessModule();
+    }
+
     public static function canViewAny(): bool
     {
         return static::canAccessModule();
@@ -49,6 +58,9 @@ class CashalotCommandLogResource extends Resource
             ->schema([
                 Forms\Components\Section::make('Деталі')
                     ->schema([
+                        Forms\Components\TextInput::make('provider')->label('Сервіс')->disabled(),
+                        Forms\Components\TextInput::make('admin_user_id')->label('ID оператора')->disabled(),
+                        Forms\Components\TextInput::make('duration_ms')->label('Тривалість, мс')->disabled(),
                         Forms\Components\TextInput::make('command')->label('Команда')->disabled(),
                         Forms\Components\TextInput::make('status')->label('Статус')->disabled(),
                         Forms\Components\TextInput::make('prro_num_fiscal')->label('ПРРО')->disabled(),
@@ -82,6 +94,10 @@ class CashalotCommandLogResource extends Resource
     {
         return $table
             ->columns([
+                Tables\Columns\TextColumn::make('provider')->label('Сервіс')->badge(),
+                Tables\Columns\TextColumn::make('prro.organization_name')->label('Організація')->placeholder('—'),
+                Tables\Columns\TextColumn::make('duration_ms')->label('мс')->toggleable(isToggledHiddenByDefault: true),
+                Tables\Columns\TextColumn::make('admin_user_id')->label('ID оператора'),
                 Tables\Columns\TextColumn::make('created_at')
                     ->label('Час')
                     ->dateTime('d.m.Y H:i:s')
@@ -113,6 +129,21 @@ class CashalotCommandLogResource extends Resource
                     ->label('ShiftId')
                     ->toggleable(),
             ])
+            ->filters([
+                Tables\Filters\SelectFilter::make('provider')->label('Сервіс')
+                    ->options(['cashalot' => 'Cashalot', 'checkbox' => 'Checkbox']),
+                Tables\Filters\SelectFilter::make('prro_id')->label('Каса')
+                    ->options(fn () => \App\Models\Shop\Prro::all()->mapWithKeys(fn ($p) => [$p->id => $p->organization_name.' • '.$p->prro_number])->all()),
+                Tables\Filters\SelectFilter::make('command')->label('Команда')
+                    ->options(fn () => CashalotCommandLog::distinct()->pluck('command', 'command')->all()),
+                Tables\Filters\SelectFilter::make('status')->label('Стан')->options(['success' => 'Успіх', 'failed' => 'Помилка']),
+                Tables\Filters\Filter::make('period')->form([
+                    Forms\Components\DatePicker::make('from')->label('Від'),
+                    Forms\Components\DatePicker::make('to')->label('До'),
+                ])->query(fn ($query, array $data) => $query
+                    ->when($data['from'], fn ($q, $date) => $q->whereDate('created_at', '>=', $date))
+                    ->when($data['to'], fn ($q, $date) => $q->whereDate('created_at', '<=', $date))),
+            ])
             ->defaultSort('id', 'desc')
             ->actions([
                 Tables\Actions\ViewAction::make(),
@@ -127,9 +158,9 @@ class CashalotCommandLogResource extends Resource
             'view' => Pages\ViewCashalotCommandLog::route('/{record}'),
         ];
     }
+
     public static function getNavigationGroup(): ?string
     {
         return __('admin.nav.groups.settings');
     }
-
 }

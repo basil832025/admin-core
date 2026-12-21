@@ -2976,7 +2976,16 @@ class OrderResource extends ShopOrderResource
                     .'<button type="button" wire:click="mountAction(\'print_logistic_receipt_sidebar\')" style="display:block;flex:1;padding:10px 12px;border:1px solid #b45309;border-radius:8px;background:#fffbeb;color:#b45309;font-weight:700;cursor:pointer;text-align:center;">' . e(__('callcenter.order.print_logistic_receipt')) . '</button>'
                     .'<button type="button" wire:click="mountAction(\'print_client_and_logistic_receipts_sidebar\')" data-hotkey="cc-print-client-logistic" data-hotkey-label="Alt+P" style="display:block;flex:1;min-width:220px;padding:10px 12px;border:1px solid #166534;border-radius:8px;background:#ecfdf5;color:#166534;font-weight:700;cursor:pointer;text-align:center;">' . e(__('callcenter.order.print_client_and_logistic_receipt')) . '</button>';
 
-                if ($record?->exists && static::isCashalotFiscalPayment($get('payment')) && (bool) ($get('fiscalize_in_cashalot') ?? false)) {
+                if ($record?->exists && \App\Filament\Resources\Shop\CashalotLogResource::canViewAny()
+                    && ($receipt = $record->lastCashalotLog)) {
+                    $url = \App\Filament\Resources\Shop\CashalotLogResource::getUrl('view', ['record' => $receipt]);
+                    $html .= '<a style="flex-basis:100%;color:#0369a1" href="'.e($url).'">'.e(implode(' • ', array_filter([
+                        'ПРРО', $receipt->provider, $receipt->prro?->organization_name, $receipt->register_number,
+                        $receipt->status, $receipt->num_fiscal, $receipt->check_sum.' грн', $receipt->fiscalized_at,
+                    ]))).'</a>';
+                }
+
+                if ($record?->exists && \App\Models\Shop\CashalotLog::allowed('fiscal_manual') && static::isCashalotFiscalPayment($get('payment')) && (bool) ($get('fiscalize_in_cashalot') ?? false)) {
                     $html .= '<button type="button" wire:click="mountAction(\'send_cashalot_receipt_sidebar\')" style="display:block;flex:1;min-width:220px;padding:10px 12px;border:1px solid #7c3aed;border-radius:8px;background:#f5f3ff;color:#6d28d9;font-weight:700;cursor:pointer;text-align:center;">' . e(__('callcenter.order.send_cashalot_receipt')) . '</button>';
                 }
 

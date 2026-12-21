@@ -66,7 +66,7 @@ use App\Filament\Resources\ClientResource;
 use Filament\Support\Enums\VerticalAlignment;
 use App\Enums\PaymentMethodEnum;
 use App\Services\PrivatBankPaypartsRefundService;
-use App\Services\CashalotFiscalService;
+use App\Services\FiscalizationService;
 use Filament\Tables\Columns\BadgeColumn;
 class OrderResource extends Resource
 {
@@ -2382,7 +2382,7 @@ class OrderResource extends Resource
                                 ->where('status', 'success'),
                             'cashalotLogs as has_success_cashalot_return_log' => fn (Builder $q) => $q
                                 ->where('status', 'success')
-                                ->where('payment_type', 'Cashalot return'),
+                                ->returns(),
                         ])
                 )
             )
@@ -3149,7 +3149,7 @@ class OrderResource extends Resource
                     ->requiresConfirmation()
                     ->modalHeading(fn (Order $record): string => 'Полный возврат по заказу №' . ($record->number ?: $record->id))
                     ->modalDescription(fn (Order $record): string => sprintf(
-                        'Вернуть %.2f грн через банк оплаты частями? Операцию нельзя запускать повторно, пока банк обрабатывает возврат. Возвратный чек Cashalot оформляется отдельно.',
+                        'Вернуть %.2f грн через банк оплаты частями? Операцию нельзя запускать повторно, пока банк обрабатывает возврат. Возвратный чек ПРРО оформляется отдельно.',
                         (float) $record->grand_total
                     ))
                     ->modalSubmitActionLabel('Выполнить возврат')
@@ -3212,19 +3212,16 @@ class OrderResource extends Resource
                         $user = auth('admin')->user();
                         $allowed = $user instanceof \App\Models\User
                             && ((method_exists($user, 'hasRole') && $user->hasRole(config('shield.super_admin.name', 'super_admin')))
-                                || $user->can('refund_payparts_payment'));
+                                || $user->can('fiscal_return'));
 
                         $hasSaleCashalot = $record->cashalotLogs()
                             ->where('status', 'success')
-                            ->where(function ($query) {
-                                $query->whereNull('payment_type')
-                                    ->orWhere('payment_type', '!=', 'Cashalot return');
-                            })
+                            ->sales()
                             ->exists();
 
                         $hasReturnCashalot = $record->cashalotLogs()
                             ->where('status', 'success')
-                            ->where('payment_type', 'Cashalot return')
+                            ->returns()
                             ->exists();
 
                         return $allowed && $hasSaleCashalot && ! $hasReturnCashalot;
@@ -3232,7 +3229,7 @@ class OrderResource extends Resource
                     ->requiresConfirmation()
                     ->modalHeading(fn (Order $record): string => 'Отмена фискального чека по заказу №' . ($record->number ?: $record->id))
                     ->modalDescription(fn (Order $record): string => sprintf(
-                        'Отменить фискальный чек на %.2f грн? После подтверждения будет сформирован сторно-чек Cashalot. Повторно запускать операцию нельзя, пока возврат не завершен.',
+                        'Отменить фискальный чек на %.2f грн? После подтверждения будет сформирован сторно-чек ПРРО. Повторно запускать операцию нельзя, пока возврат не завершен.',
                         (float) $record->grand_total
                     ))
                     ->modalSubmitActionLabel('Отменить чек')
@@ -3242,7 +3239,7 @@ class OrderResource extends Resource
                         try {
                             $allowed = $user instanceof \App\Models\User
                                 && ((method_exists($user, 'hasRole') && $user->hasRole(config('shield.super_admin.name', 'super_admin')))
-                                    || $user->can('refund_payparts_payment'));
+                                    || $user->can('fiscal_return'));
 
                             if (! $allowed) {
                                 throw new \RuntimeException('Недостаточно прав для отмены фискального чека.');
@@ -3250,10 +3247,7 @@ class OrderResource extends Resource
 
                             $cashalotLog = $record->cashalotLogs()
                                 ->where('status', 'success')
-                                ->where(function ($query) {
-                                    $query->whereNull('payment_type')
-                                        ->orWhere('payment_type', '!=', 'Cashalot return');
-                                })
+                                ->sales()
                                 ->latest('id')
                                 ->first();
 
@@ -3261,7 +3255,7 @@ class OrderResource extends Resource
                                 throw new \RuntimeException('Не найден успешный фискальный чек для сторно.');
                             }
 
-                            $returnLog = app(CashalotFiscalService::class)
+                            $returnLog = app(FiscalizationService::class)
                                 ->fiscalizeReturnCheck($record, $cashalotLog, $user?->id);
 
                             activity('order')

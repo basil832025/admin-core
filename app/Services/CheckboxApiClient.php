@@ -1,0 +1,154 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Shop\CashalotCommandLog;
+use App\Models\Shop\Prro;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use RuntimeException;
+
+final class CheckboxApiClient
+{
+    private string $token = '';
+
+    public function __construct(private Prro $register) {}
+
+    public function connect(): array
+    {
+        $this->token = '';
+        $auth = $this->request('cashier/signinPinCode', ['pin_code' => $this->register->checkbox_pin]);
+        $this->token = $auth['access_token'] ?? '';
+        if (! $this->token) {
+            throw new RuntimeException('Checkbox: авторизація не вдалася.');
+        }
+        $info = $this->request('cash-registers/info');
+        if (empty($info['id']) || ($info['is_test'] ?? null) !== $this->register->is_test
+            || (string) ($info['fiscal_number'] ?? '') !== $this->register->prro_number) {
+            throw new RuntimeException('Номер або тестовий режим Checkbox не збігається з налаштуваннями.');
+        }
+
+        return $info;
+    }
+
+    public function request(string $path, ?array $body = null): array
+    {
+        $start = microtime(true);
+        $status = 'failed';
+        $code = null;
+        $data = [];
+        try {
+            $http = Http::acceptJson()->asJson()->timeout(15)->connectTimeout(5)
+                ->withoutRedirecting()->withHeaders([
+                    'X-Client-Name' => 'MyAdmin',
+                    'X-Client-Version' => '1.0',
+                    'X-License-Key' => $this->register->checkbox_license,
+                ]);
+            if ($this->token !== '') {
+                $http->withToken($this->token);
+            }
+            $url = 'https://api.checkbox.ua/api/v1/'.$path;
+            $response = $body === null ? $http->get($url) : $http->post($url, $body);
+            $code = $response->status();
+            if (! $response->successful()) {
+                throw new RuntimeException("Checkbox: HTTP {$code} [{$path}]");
+            }
+            $data = $response->json();
+            if ($data === null && ($code === 204 || trim($response->body()) === 'null')) {
+                $data = [];
+            }
+            if (! is_array($data)) {
+                throw new RuntimeException('Checkbox: некоректна відповідь');
+            }
+            $status = in_array($data['status'] ?? '', ['ERROR', 'CANCELLED'], true) ? 'failed' : 'success';
+
+            return $data;
+        } finally {
+            // Never persist headers, login data or raw API error bodies.
+            CashalotCommandLog::create([
+                'provider' => 'checkbox', 'prro_id' => $this->register->id,
+                'prro_num_fiscal' => $this->register->prro_number,
+                'admin_user_id' => auth('admin')->id(),
+                'command' => $path, 'status' => $status,
+                'request_payload' => array_intersect_key($body ?? [], array_flip(['id', 'payment', 'related_receipt_id'])),
+                'response_payload' => is_array($data) ? array_intersect_key($data, array_flip([
+                    'id', 'status', 'fiscal_code', 'online', 'is_test', 'has_shift', 'type', 'total_sum',
+                ])) : [],
+                'error_code' => $status === 'failed' ? ($data['status'] ?? 'HTTP_'.($code ?? 'UNKNOWN')) : null,
+                'result_num_fiscal' => $data['fiscal_code'] ?? null,
+                'shift_id' => $data['shift_id'] ?? (str_starts_with($path, 'shifts') ? ($data['id'] ?? null) : null),
+                'error_message' => $status === 'failed' ? 'Checkbox: '.$path.' ('.($code ?? 'connection').')' : null,
+                'duration_ms' => (int) ((microtime(true) - $start) * 1000),
+            ]);
+        }
+    }
+
+    private function shift(): array
+    {
+        $shift = $this->request('cashier/shift');
+        if ($shift && (string) data_get($shift, 'cash_register.fiscal_number') !== $this->register->prro_number) {
+            throw new RuntimeException('Касир має зміну на іншій касі.');
+        }
+
+        return $shift;
+    }
+
+    public function ensureOpen(): array
+    {
+        return Cache::lock('checkbox:shift:'.$this->register->prro_number, 120)->block(10, function () {
+            $shift = $this->shift();
+            if (! $shift || $shift['status'] === 'CLOSED') {
+                $shift = $this->request('shifts', ['id' => (string) Str::uuid()]);
+            }
+            for ($i = 0; $i < 4 && ($shift['status'] ?? null) !== 'OPENED'; $i++) {
+                usleep(350000);
+                $shift = $this->shift();
+            }
+            if (($shift['status'] ?? null) !== 'OPENED'
+                || (string) data_get($shift, 'cash_register.fiscal_number') !== $this->register->prro_number) {
+                throw new RuntimeException('Checkbox: зміну не відкрито.');
+            }
+
+            return $shift;
+        });
+    }
+
+    public function command(string $action, array $state = []): array
+    {
+        $this->connect();
+        if ($action === 'TransactionsRegistrarState') {
+            $cashier = $this->request('cashier/me');
+            $signature = $this->request('cashier/check-signature');
+            $shift = $this->shift();
+
+            return ['cashier' => $cashier['full_name'], 'signature' => $signature['type'] ?? null,
+                'online' => $signature['online'] ?? false, 'status' => $shift['status'] ?? 'CLOSED'];
+        }
+        if ($action === 'OpenShift') {
+            $result = $this->ensureOpen();
+        } else {
+            $shift = $this->shift();
+            if (($shift['status'] ?? '') !== 'OPENED') {
+                throw new RuntimeException('Немає відкритої зміни.');
+            }
+            if ($action === 'CloseShift') {
+                $result = $this->request('shifts/'.$shift['id'].'/close', ['skip_client_name_check' => false]);
+                for ($i = 0; $i < 3 && ($result['status'] ?? '') === 'CLOSING'; $i++) {
+                    usleep(350000);
+                    $result = $this->request('shifts/'.$shift['id']);
+                }
+            } else {
+                $value = match ($action) {
+                    'RegisterCheck:ServiceDeposit' => abs((float) $state['service_deposit_sum']),
+                    'RegisterCheck:ServiceIssue' => -abs((float) $state['service_issue_sum']),
+                    default => throw new RuntimeException('Команда не підтримується.'),
+                };
+                $result = $this->request('receipts/service', ['id' => (string) Str::uuid(),
+                    'payment' => ['type' => 'CASH', 'value' => (int) round($value * 100)]]);
+            }
+        }
+
+        return array_intersect_key($result, array_flip(['id', 'status', 'fiscal_code', 'z_report']));
+    }
+}

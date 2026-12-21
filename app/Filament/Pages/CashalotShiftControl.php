@@ -2,8 +2,8 @@
 
 namespace App\Filament\Pages;
 
-use App\Models\Shop\Prro;
 use App\Models\Shop\CashalotCommandLog;
+use App\Models\Shop\Prro;
 use App\Services\CashalotApiClient;
 use Filament\Facades\Filament;
 use Filament\Forms;
@@ -12,8 +12,6 @@ use Filament\Notifications\Notification;
 use Filament\Pages\Actions\Action;
 use Filament\Pages\Page;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Log;
 
 class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
 {
@@ -28,15 +26,23 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
     public array $data = [];
 
     protected static ?string $navigationGroup = null;
-    protected static ?string $navigationLabel = 'Cashalot: зміна';
+
+    protected static ?string $navigationLabel = 'Управління змінами';
+
     protected static ?string $navigationIcon = 'heroicon-o-receipt-percent';
+
     protected static ?int $navigationSort = 97;
+
     protected static string $view = 'filament.pages.cashalot-shift-control';
 
+    protected static ?string $title = 'Управління змінами';
+
     public ?string $prro_number = null;
+
     public ?string $organization_name = null;
 
     public array $last_response = [];
+
     public ?string $last_action = null;
 
     public string $last_response_json = '';
@@ -69,6 +75,7 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
         $this->organization_name = $prro?->organization_name;
 
         $this->form->fill([
+            'prro_id' => $prro?->id,
             'zrep_auto' => true,
             'visualization' => false,
             'cleanup_remove' => false,
@@ -85,16 +92,16 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
             ->schema([
                 Forms\Components\Section::make('Активний ПРРО')
                     ->schema([
-                        Forms\Components\Placeholder::make('prro_info')
-                            ->content(function (): string {
-                                $parts = [];
-                                $parts[] = 'ПРРО: ' . ($this->prro_number ?: '-');
-                                $parts[] = 'Організація: ' . ($this->organization_name ?: '-');
-                                return implode(' | ', $parts);
+                        Forms\Components\Select::make('prro_id')->label('Каса')->required()->live()
+                            ->options(fn () => Prro::options())
+                            ->afterStateUpdated(function ($state): void {
+                                $this->last_response = [];
+                                $this->data['last_response_json'] = $this->last_response_json = '';
+                                $this->last_action = null;
                             }),
                     ]),
 
-                Forms\Components\Section::make('Керування')
+                Forms\Components\Section::make('Керування Cashalot')->visible(fn () => $this->cashalotSelected())
                     ->columns(3)
                     ->schema([
                         Forms\Components\Toggle::make('zrep_auto')
@@ -159,7 +166,7 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     $this->call('OpenShift', fn (CashalotApiClient $api) => $api->openShift());
                 }),
 
-            Action::make('closeShift')
+            Action::make('closeShift')->requiresConfirmation()
                 ->label('Закрити зміну')
                 ->icon('heroicon-o-stop')
                 ->color('warning')
@@ -170,7 +177,7 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     $this->call('CloseShift', fn (CashalotApiClient $api) => $api->closeShift($zrepAuto, $vis));
                 }),
 
-            Action::make('registerZ')
+            Action::make('registerZ')->visible(fn () => $this->cashalotSelected())
                 ->label('Z-звіт')
                 ->icon('heroicon-o-document-text')
                 ->color('primary')
@@ -180,7 +187,7 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     $this->call('RegisterZRep', fn (CashalotApiClient $api) => $api->registerZRep(null, $vis));
                 }),
 
-            Action::make('cleanup')
+            Action::make('cleanup')->visible(fn () => $this->cashalotSelected())
                 ->label('Cleanup')
                 ->icon('heroicon-o-wrench-screwdriver')
                 ->color('danger')
@@ -192,7 +199,7 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     $this->call('Cleanup', fn (CashalotApiClient $api) => $api->cleanup($remove, $vis));
                 }),
 
-            Action::make('serviceDeposit')
+            Action::make('serviceDeposit')->requiresConfirmation()
                 ->label('Внесення')
                 ->icon('heroicon-o-arrow-down-tray')
                 ->color('primary')
@@ -201,10 +208,11 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     $sum = (float) (Arr::get($state, 'service_deposit_sum') ?? 0);
                     if ($sum <= 0) {
                         Notification::make()
-                            ->title('Cashalot: помилка')
+                            ->title('ПРРО: помилка')
                             ->body('Вкажіть суму внесення')
                             ->danger()
                             ->send();
+
                         return;
                     }
 
@@ -216,7 +224,7 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     ]));
                 }),
 
-            Action::make('serviceIssue')
+            Action::make('serviceIssue')->requiresConfirmation()
                 ->label('Інкасація')
                 ->icon('heroicon-o-arrow-up-tray')
                 ->color('warning')
@@ -225,10 +233,11 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     $sum = (float) (Arr::get($state, 'service_issue_sum') ?? 0);
                     if ($sum <= 0) {
                         Notification::make()
-                            ->title('Cashalot: помилка')
+                            ->title('ПРРО: помилка')
                             ->body('Вкажіть суму інкасації')
                             ->danger()
                             ->send();
+
                         return;
                     }
 
@@ -242,117 +251,39 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
         ];
     }
 
-    private function call(string $action, callable $runner): void
+    private function cashalotSelected(): bool
     {
-        $this->last_action = $action;
-
-        try {
-            /** @var CashalotApiClient $api */
-            $api = app(CashalotApiClient::class);
-            $response = $runner($api);
-            $this->last_response = is_array($response) ? $response : ['response' => $response];
-            $this->last_response_json = json_encode($this->last_response, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) ?: '';
-            $this->data['last_response_json'] = $this->last_response_json;
-
-            // Build request payload for logging.
-            $requestPayload = $this->buildRequestPayloadForAction($action, $api);
-
-            $errorCode = mb_strtolower(trim((string) ($this->last_response['ErrorCode'] ?? '')));
-            if ($errorCode !== '' && $errorCode !== 'ok') {
-                $this->logCommand($action, $requestPayload, $this->last_response);
-                Notification::make()
-                    ->title('Cashalot: помилка')
-                    ->body((string) ($this->last_response['ErrorMessage'] ?? $this->last_response['ErrorCode'] ?? 'Unknown error'))
-                    ->danger()
-                    ->send();
-                return;
-            }
-
-            $this->logCommand($action, $requestPayload, $this->last_response);
-
-            Notification::make()
-                ->title('Cashalot: виконано')
-                ->body($action)
-                ->success()
-                ->send();
-        } catch (\Throwable $e) {
-            $this->last_response = [
-                'ErrorCode' => 'EXCEPTION',
-                'ErrorMessage' => $e->getMessage(),
-            ];
-            $this->last_response_json = json_encode($this->last_response, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) ?: '';
-            $this->data['last_response_json'] = $this->last_response_json;
-
-            $this->logCommand($action, $this->buildRequestPayloadForAction($action, app(CashalotApiClient::class)), $this->last_response);
-
-            Notification::make()
-                ->title('Cashalot: exception')
-                ->body($e->getMessage())
-                ->danger()
-                ->send();
-        }
+        return Prro::whereKey($this->data['prro_id'] ?? null)->where('provider', 'cashalot')->exists();
     }
 
-    private function buildRequestPayloadForAction(string $action, CashalotApiClient $api): array
+    private function call(string $action, callable $runner): void
     {
+        abort_unless(static::canAccess(), 403);
         $state = $this->form->getState();
-
-        $cmd = match ($action) {
-            'TransactionsRegistrarState' => [
-                'Command' => 'TransactionsRegistrarState',
-                'UID' => (string) Str::uuid(),
-                'NumFiscal' => (string) (app(\App\Services\PrroConfigService::class)->getForCashalot()['numfiscal'] ?? ''),
-            ],
-            'OpenShift' => [
-                'Command' => 'OpenShift',
-                'UID' => (string) Str::uuid(),
-                'NumFiscal' => (string) (app(\App\Services\PrroConfigService::class)->getForCashalot()['numfiscal'] ?? ''),
-            ],
-            'CloseShift' => [
-                'Command' => 'CloseShift',
-                'UID' => (string) Str::uuid(),
-                'NumFiscal' => (string) (app(\App\Services\PrroConfigService::class)->getForCashalot()['numfiscal'] ?? ''),
-                'ZRepAuto' => (bool) Arr::get($state, 'zrep_auto', true),
-                'Visualization' => (bool) Arr::get($state, 'visualization', false),
-            ],
-            'RegisterZRep' => [
-                'Command' => 'RegisterZRep',
-                'UID' => (string) Str::uuid(),
-                'NumFiscal' => (string) (app(\App\Services\PrroConfigService::class)->getForCashalot()['numfiscal'] ?? ''),
-                'ZRep' => null,
-                'Visualization' => (bool) Arr::get($state, 'visualization', false),
-            ],
-            'Cleanup' => [
-                'Command' => 'Cleanup',
-                'UID' => (string) Str::uuid(),
-                'NumFiscal' => (string) (app(\App\Services\PrroConfigService::class)->getForCashalot()['numfiscal'] ?? ''),
-                'Remove' => (bool) Arr::get($state, 'cleanup_remove', false),
-                'Visualization' => (bool) Arr::get($state, 'visualization', false),
-            ],
-            'RegisterCheck:ServiceDeposit' => [
-                'Command' => 'RegisterCheck',
-                'UID' => (string) Str::uuid(),
-                'NumFiscal' => (string) (app(\App\Services\PrroConfigService::class)->getForCashalot()['numfiscal'] ?? ''),
-                'Check' => $this->buildServiceCheck('ServiceDeposit', (float) (Arr::get($state, 'service_deposit_sum') ?? 0)),
-                'AutoOpenShift' => false,
-                'Visualization' => (bool) Arr::get($state, 'visualization', false),
-                'VisAsHtml' => false,
-                'GetQrCode' => true,
-            ],
-            'RegisterCheck:ServiceIssue' => [
-                'Command' => 'RegisterCheck',
-                'UID' => (string) Str::uuid(),
-                'NumFiscal' => (string) (app(\App\Services\PrroConfigService::class)->getForCashalot()['numfiscal'] ?? ''),
-                'Check' => $this->buildServiceCheck('ServiceIssue', (float) (Arr::get($state, 'service_issue_sum') ?? 0)),
-                'AutoOpenShift' => false,
-                'Visualization' => (bool) Arr::get($state, 'visualization', false),
-                'VisAsHtml' => false,
-                'GetQrCode' => true,
-            ],
-            default => ['Command' => $action],
-        };
-
-        return $api->buildRequestPayload($cmd);
+        $register = Prro::where('is_active', true)->findOrFail($state['prro_id']);
+        $this->last_action = $action;
+        $this->prro_number = $register->prro_number;
+        $this->organization_name = $register->organization_name;
+        try {
+            if ($register->provider === 'checkbox') {
+                $response = (new \App\Services\CheckboxApiClient($register))->command($action, $state);
+            } else {
+                $config = app(\App\Services\PrroConfigService::class)->getForCashalot($register);
+                $api = new CashalotApiClient($config);
+                $response = $runner($api);
+            }
+        } catch (\Throwable $e) {
+            $response = ['ErrorCode' => 'EXCEPTION', 'ErrorMessage' => get_class($e) === \RuntimeException::class
+                ? $e->getMessage() : 'Перевірте журнал команд та стан каси.'];
+        }
+        $this->last_response = CashalotCommandLog::sanitize($response);
+        $this->data['last_response_json'] = $this->last_response_json = json_encode($this->last_response,
+            JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $failed = strtolower($response['ErrorCode'] ?? 'ok') !== 'ok'
+            || in_array($response['status'] ?? '', ['ERROR', 'CANCELLED'], true);
+        Notification::make()->title($failed ? 'Помилка ПРРО' : 'Відповідь ПРРО')
+            ->body($response['ErrorMessage'] ?? $response['status'] ?? $action)
+            ->color($failed ? 'danger' : 'success')->send();
     }
 
     /**
@@ -379,47 +310,8 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
         ];
     }
 
-    private function logCommand(string $action, array $requestPayload, array $responsePayload): void
-    {
-        $errorCode = (string) ($responsePayload['ErrorCode'] ?? null);
-        $errorMessage = (string) ($responsePayload['ErrorMessage'] ?? null);
-        $status = 'unknown';
-        if ($errorCode !== '') {
-            $status = mb_strtolower(trim($errorCode)) === 'ok' ? 'success' : 'failed';
-        }
-
-        $prroNumFiscal = (string) ($requestPayload['NumFiscal'] ?? '');
-        $resultNumFiscal = (string) ($responsePayload['NumFiscal'] ?? '');
-        $shiftId = (string) ($responsePayload['ShiftId'] ?? '');
-
-        $adminUserId = auth('admin')->id();
-
-        CashalotCommandLog::create([
-            'admin_user_id' => $adminUserId ? (int) $adminUserId : null,
-            'command' => $action,
-            'prro_num_fiscal' => $prroNumFiscal !== '' ? $prroNumFiscal : null,
-            'request_payload' => $requestPayload,
-            'response_payload' => $responsePayload,
-            'status' => $status,
-            'error_code' => $errorCode !== '' ? $errorCode : null,
-            'error_message' => $errorMessage !== '' ? $errorMessage : null,
-            'result_num_fiscal' => $resultNumFiscal !== '' ? $resultNumFiscal : null,
-            'shift_id' => $shiftId !== '' ? $shiftId : null,
-        ]);
-
-        Log::info('Cashalot command', [
-            'action' => $action,
-            'admin_user_id' => $adminUserId,
-            'prro_num_fiscal' => $prroNumFiscal,
-            'error_code' => $errorCode,
-            'error_message' => $errorMessage,
-            'result_num_fiscal' => $resultNumFiscal,
-            'shift_id' => $shiftId,
-        ]);
-    }
     public static function getNavigationGroup(): ?string
     {
         return __('admin.nav.groups.settings');
     }
-
 }

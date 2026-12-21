@@ -56,6 +56,9 @@ class RoleResource extends Resource implements HasShieldPermissions
             'refund_payparts_payment',
             'bulk_update_product_prices',
             'page_*',
+            'fiscal_*',
+            'view_any_shop::cashalot::*',
+            '*_shop::prro',
         ];
 
         $translations = [
@@ -78,7 +81,13 @@ class RoleResource extends Resource implements HasShieldPermissions
             'order_status_downgrade' => 'Статус: Возврат статуса назад',
             'refund_payparts_payment' => 'Оплата частями: полный возврат',
             'bulk_update_product_prices' => 'Товари: масова зміна цін',
-            'page_cashalotshiftcontrol' => 'Сторінка: Cashalot зміна',
+            'page_cashalotshiftcontrol' => 'ПРРО: управління змінами',
+            'view_any_shop::cashalot::log' => 'ПРРО: фіскальні чеки',
+            'view_any_shop::cashalot::command::log' => 'ПРРО: журнал команд',
+            'fiscal_manual' => 'ПРРО: ручна фіскалізація',
+            'fiscal_retry' => 'ПРРО: повторна спроба',
+            'fiscal_return' => 'ПРРО: повернення',
+            'fiscal_email' => 'ПРРО: повторний лист',
             'page_characteristics' => 'Сторінка: Характеристики',
             'page_generalsettings' => 'Сторінка: Загальні налаштування',
             'page_reference' => 'Сторінка: Довідники',
@@ -91,6 +100,8 @@ class RoleResource extends Resource implements HasShieldPermissions
         ];
 
         return collect(FilamentShield::getCustomPermissions())
+            ->merge(['view_any_shop::cashalot::log', 'view_any_shop::cashalot::command::log',
+                'view_any_shop::prro', 'update_shop::prro', 'create_shop::prro', 'delete_shop::prro', 'page_CashalotShiftControl', 'fiscal_manual', 'fiscal_retry', 'fiscal_return', 'fiscal_email'])
             ->map(fn ($perm) => is_string($perm) ? trim($perm) : null)
             ->filter(fn (?string $perm) => filled($perm))
             ->filter(fn (string $perm) => Str::is($allow, Str::of($perm)->lower()->toString()))

@@ -7,169 +7,10 @@ use App\Models\Shop\CashalotLog;
 use App\Models\Shop\Order;
 use Illuminate\Support\Str;
 
-class CashalotFiscalService
+abstract class CashalotFiscalService
 {
-    protected function prroConfig(): array
-    {
-        return app(PrroConfigService::class)->getForCashalot();
-    }
-
-    public function fiscalizePaidOrder(Order $order, ?array $liqpayPayload = null): ?CashalotLog
-    {
-        if (! (bool) config('cashalot.enabled', false)) {
-            return null;
-        }
-
-        if (! $this->hasRequiredConfig()) {
-            return CashalotLog::create([
-                'shop_order_id' => $order->id,
-                'status' => 'skipped',
-                'error_code' => 'CONFIG_MISSING',
-                'error_message' => 'Cashalot config values are missing',
-                'check_sum' => $this->resolveCheckSum($order),
-                'payment_type' => $this->resolvePaymentTypeLabel($order),
-            ]);
-        }
-
-        $existingSuccess = CashalotLog::query()
-            ->where('shop_order_id', $order->id)
-            ->where('status', 'success')
-            ->latest('id')
-            ->first();
-
-        if ($existingSuccess) {
-            return $existingSuccess;
-        }
-
-        $order->loadMissing('items.product');
-
-        $requestPayload = $this->buildRequestPayload($order, $liqpayPayload ?? []);
-        $lastLiqpayLogId = $order->lastLiqpayLog?->id;
-
-        $log = CashalotLog::create([
-            'shop_order_id' => $order->id,
-            'liqpay_log_id' => $lastLiqpayLogId,
-            'status' => 'pending',
-            'check_sum' => (float) data_get($requestPayload, 'CHECKTOTAL.SUM', $this->resolveCheckSum($order)),
-            'payment_type' => $this->resolvePaymentTypeLabel($order, $liqpayPayload ?? []),
-            'request_payload' => $requestPayload,
-        ]);
-
-        try {
-            $response = app(CashalotApiClient::class)->registerCheck($requestPayload);
-
-            $errorCode = (string) ($response['ErrorCode'] ?? '');
-            $isSuccess = mb_strtolower($errorCode) === 'ok' || ! empty($response['NumFiscal']);
-
-            $log->fill([
-                'status' => $isSuccess ? 'success' : 'failed',
-                'error_code' => $response['ErrorCode'] ?? null,
-                'error_message' => $response['ErrorMessage'] ?? null,
-                'num_fiscal' => isset($response['NumFiscal']) ? (string) $response['NumFiscal'] : null,
-                'receipt_url' => isset($response['Url']) ? (string) $response['Url'] : null,
-                'response_payload' => $response,
-                'fiscalized_at' => $isSuccess ? now() : null,
-            ])->save();
-
-            if ($isSuccess) {
-                $this->sendToConsumer(
-                    $order,
-                    $log,
-                    $response,
-                    (float) data_get($requestPayload, 'CHECKTOTAL.SUM', (float) ($order->grand_total ?? 0))
-                );
-            }
-        } catch (\Throwable $e) {
-            $log->fill([
-                'status' => 'failed',
-                'error_code' => 'EXCEPTION',
-                'error_message' => $e->getMessage(),
-            ])->save();
-        }
-
-        return $log;
-    }
-
-    public function fiscalizeOfflinePaidOrder(Order $order): ?CashalotLog
-    {
-        return $this->fiscalizePaidOrder($order, []);
-    }
-
-    public function fiscalizeReturnCheck(Order $order, CashalotLog $sourceLog, ?int $userId = null): ?CashalotLog
-    {
-        if (! (bool) config('cashalot.enabled', false)) {
-            return null;
-        }
-
-        if (! $this->hasRequiredConfig()) {
-            return CashalotLog::create([
-                'shop_order_id' => $order->id,
-                'liqpay_log_id' => $sourceLog->liqpay_log_id,
-                'status' => 'skipped',
-                'error_code' => 'CONFIG_MISSING',
-                'error_message' => 'Cashalot config values are missing',
-                'check_sum' => $this->resolveCheckSum($order),
-                'payment_type' => 'Cashalot return',
-            ]);
-        }
-
-        $existingSuccess = CashalotLog::query()
-            ->where('shop_order_id', $order->id)
-            ->where('status', 'success')
-            ->where('payment_type', 'Cashalot return')
-            ->latest('id')
-            ->first();
-
-        if ($existingSuccess) {
-            return $existingSuccess;
-        }
-
-        $originalPayload = is_array($sourceLog->request_payload) ? $sourceLog->request_payload : [];
-        $successfulResponse = is_array($sourceLog->response_payload) ? $sourceLog->response_payload : [];
-        $originalFiscalNo = trim((string) ($sourceLog->num_fiscal ?? data_get($successfulResponse, 'NumFiscal') ?? data_get($successfulResponse, 'FiscalNumber') ?? ''));
-        $check = $this->buildReturnCheckPayload($order, $sourceLog, $originalPayload);
-
-        $log = CashalotLog::create([
-            'shop_order_id' => $order->id,
-            'liqpay_log_id' => $sourceLog->liqpay_log_id,
-            'status' => 'pending',
-            'check_sum' => (float) data_get($check, 'Payments.0.Sum', $this->resolveCheckSum($order)),
-            'payment_type' => 'Cashalot return',
-            'request_payload' => $check,
-        ]);
-
-        try {
-            \Illuminate\Support\Facades\Log::info('Cashalot return request', [
-                'order_id' => $order->id,
-                'source_log_id' => $sourceLog->id,
-                'source_num_fiscal' => $originalFiscalNo,
-                'request_payload' => $check,
-            ]);
-
-            $response = app(CashalotApiClient::class)->registerCheck($check);
-
-            $errorCode = (string) ($response['ErrorCode'] ?? '');
-            $isSuccess = mb_strtolower($errorCode) === 'ok' || ! empty($response['NumFiscal']);
-
-            $log->fill([
-                'status' => $isSuccess ? 'success' : 'failed',
-                'error_code' => $response['ErrorCode'] ?? null,
-                'error_message' => $response['ErrorMessage'] ?? null,
-                'num_fiscal' => isset($response['NumFiscal']) ? (string) $response['NumFiscal'] : null,
-                'receipt_url' => isset($response['Url']) ? (string) $response['Url'] : null,
-                'response_payload' => $response,
-                'fiscalized_at' => $isSuccess ? now() : null,
-            ])->save();
-        } catch (\Throwable $e) {
-            $log->fill([
-                'status' => 'failed',
-                'error_code' => 'EXCEPTION',
-                'error_message' => $e->getMessage(),
-            ])->save();
-        }
-
-        return $log;
-    }
+    protected CashalotApiClient $api;
+    protected array $credentials;
 
     protected function sendToConsumer(Order $order, CashalotLog $log, array $registerResponse, float $orderTotal): void
     {
@@ -199,9 +40,9 @@ class CashalotFiscalService
             return;
         }
 
-        $prro = $this->prroConfig();
+        $prro = $this->credentials;
 
-        $consumerResponse = app(CashalotApiClient::class)->sendCheckToConsumer([
+        $consumerResponse = $this->api->sendCheckToConsumer([
             'service_type' => $serviceType,
             'phone_number' => $phone,
             'registrar_num_fiscal' => (string) ($prro['numfiscal'] ?? ''),
@@ -221,16 +62,6 @@ class CashalotFiscalService
             'consumer_response_payload' => $consumerResponse,
             'sent_to_consumer_at' => $consumerOk ? now() : null,
         ])->save();
-    }
-
-    protected function hasRequiredConfig(): bool
-    {
-        $prro = $this->prroConfig();
-
-        return trim((string) ($prro['numfiscal'] ?? '')) !== ''
-            && trim((string) ($prro['certificate'] ?? '')) !== ''
-            && trim((string) ($prro['key'] ?? '')) !== ''
-            && trim((string) ($prro['password'] ?? '')) !== '';
     }
 
     protected function resolveCheckSum(Order $order): float
@@ -458,7 +289,17 @@ class CashalotFiscalService
     protected function buildReturnCheckPayload(Order $order, CashalotLog $sourceLog, array $originalPayload): array
     {
         $sourceFiscalNo = trim((string) ($sourceLog->num_fiscal ?? data_get($sourceLog->response_payload, 'NumFiscal') ?? data_get($sourceLog->response_payload, 'FiscalNumber') ?? ''));
-        $positions = $this->buildReturnPositions($order);
+        $positions = [];
+        foreach ($originalPayload['CHECKBODY'] ?? [] as $i => $row) {
+            $positions[] = [
+                'Code' => (string) ($row['CODE'] ?? ($i + 1)), 'Name' => $row['NAME'],
+                'Quantity' => $row['AMOUNT'], 'Price' => $row['PRICE'], 'Sum' => $row['COST'],
+                'TaxRateIndex' => 1,
+            ];
+        }
+        if (!$positions || (float) data_get($originalPayload, 'CHECKTOTAL.DISCOUNTSUM', 0) > 0) {
+            $positions = $this->buildReturnPositions($order);
+        }
         $total = $this->resolveCheckSum($order);
 
         return [

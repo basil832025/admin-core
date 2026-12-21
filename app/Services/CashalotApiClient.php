@@ -8,9 +8,11 @@ use Illuminate\Support\Str;
 
 class CashalotApiClient
 {
+    public function __construct(private ?array $credentials = null) {}
+
     protected function prroConfig(): array
     {
-        return app(PrroConfigService::class)->getForCashalot();
+        return $this->credentials ?? app(PrroConfigService::class)->getForCashalot();
     }
 
     public function registerCheck(array $check, array $options = []): array
@@ -126,38 +128,34 @@ class CashalotApiClient
 
     protected function send(array $payload): array
     {
-        $requestPayload = array_merge($this->authPayload(), $payload);
-
-        $response = Http::timeout((int) config('cashalot.timeout', 20))
-            ->acceptJson()
-            ->asJson()
-            ->post((string) config('cashalot.api_url', 'https://fsapi.cashalot.org.ua/'), $requestPayload);
-
-        if (! $response->ok()) {
-            return [
-                'ErrorCode' => 'HTTP_' . $response->status(),
-                'ErrorMessage' => $response->body(),
-            ];
+        $start = microtime(true);
+        $config = $this->prroConfig();
+        if (($config['is_test'] ?? false) && isset($payload['Check'])) {
+            $payload['Check']['CHECKHEAD']['TESTING'] = true;
         }
+        $result = ['ErrorCode' => 'CONNECTION_ERROR'];
+        try {
+            $response = Http::timeout((int) config('cashalot.timeout', 20))
+                ->withoutRedirecting()->acceptJson()->asJson()
+                ->post(config('cashalot.api_url'), array_merge($this->authPayload(), $payload));
+            $result = $response->ok() && is_array($response->json())
+                ? \App\Models\Shop\CashalotCommandLog::sanitize($response->json())
+                : ['ErrorCode' => 'HTTP_'.$response->status(), 'ErrorMessage' => 'Некоректна відповідь Cashalot'];
 
-        $decoded = $response->json();
-        if (is_array($decoded)) {
-            return $decoded;
+            return $result;
+        } finally {
+            $ok = strtolower((string) ($result['ErrorCode'] ?? '')) === 'ok' || !empty($result['NumFiscal']);
+            \App\Models\Shop\CashalotCommandLog::create([
+                'provider' => 'cashalot', 'prro_id' => $config['prro_id'] ?? null,
+                'admin_user_id' => auth('admin')->id(), 'command' => $payload['Command'],
+                'prro_num_fiscal' => $config['numfiscal'], 'status' => $ok ? 'success' : 'failed',
+                'request_payload' => \App\Models\Shop\CashalotCommandLog::sanitize($payload),
+                'response_payload' => $result, 'error_code' => $result['ErrorCode'] ?? null,
+                'error_message' => $result['ErrorMessage'] ?? null, 'shift_id' => $result['ShiftId'] ?? null,
+                'result_num_fiscal' => $result['NumFiscal'] ?? null,
+                'duration_ms' => (int) ((microtime(true) - $start) * 1000),
+            ]);
         }
-
-        return [
-            'ErrorCode' => 'INVALID_JSON',
-            'ErrorMessage' => 'Unexpected response format from Cashalot API',
-        ];
-    }
-
-    /**
-     * Build final request payload (auth + command payload).
-     * Useful for logging/auditing.
-     */
-    public function buildRequestPayload(array $payload): array
-    {
-        return array_merge($this->authPayload(), $payload);
     }
 
     protected function authPayload(): array

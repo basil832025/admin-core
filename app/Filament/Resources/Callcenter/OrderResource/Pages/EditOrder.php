@@ -13,7 +13,7 @@ use App\Models\Shop\ClientAddress;
 use App\Models\Shop\OrderItem;
 use App\Models\Shop\OrderAdjustment;
 use App\Services\Callcenter\ExternalSyncService;
-use App\Services\CashalotFiscalService;
+use App\Services\FiscalizationService;
 use App\Services\NovaPostApiClient;
 use App\Services\OrderPricing;
 use App\Services\OrderZoneSyncService;
@@ -143,19 +143,16 @@ class EditOrder extends EditRecord
                     $user = auth('admin')->user();
                     $allowed = $user instanceof \App\Models\User
                         && ((method_exists($user, 'hasRole') && $user->hasRole(config('shield.super_admin.name', 'super_admin')))
-                            || $user->can('refund_payparts_payment'));
+                            || $user->can('fiscal_return'));
 
                     $hasSaleCashalot = $record->cashalotLogs()
                         ->where('status', 'success')
-                        ->where(function ($query) {
-                            $query->whereNull('payment_type')
-                                ->orWhere('payment_type', '!=', 'Cashalot return');
-                        })
+                        ->sales()
                         ->exists();
 
                     $hasReturnCashalot = $record->cashalotLogs()
                         ->where('status', 'success')
-                        ->where('payment_type', 'Cashalot return')
+                        ->returns()
                         ->exists();
 
                     return $allowed && $hasSaleCashalot && ! $hasReturnCashalot;
@@ -163,7 +160,7 @@ class EditOrder extends EditRecord
                 ->requiresConfirmation()
                 ->modalHeading(fn (): string => 'Отмена фискального чека по заказу №' . ($this->record?->number ?: $this->record?->id))
                 ->modalDescription(fn (): string => sprintf(
-                    'Отменить фискальный чек на %.2f грн? После подтверждения будет сформирован сторно-чек Cashalot. Повторно запускать операцию нельзя, пока возврат не завершен.',
+                    'Отменить фискальный чек на %.2f грн? После подтверждения будет сформирован сторно-чек ПРРО. Повторно запускать операцию нельзя, пока возврат не завершен.',
                     (float) ($this->record?->grand_total ?? 0)
                 ))
                 ->modalSubmitActionLabel('Отменить чек')
@@ -178,7 +175,7 @@ class EditOrder extends EditRecord
 
                         $allowed = $user instanceof \App\Models\User
                             && ((method_exists($user, 'hasRole') && $user->hasRole(config('shield.super_admin.name', 'super_admin')))
-                                || $user->can('refund_payparts_payment'));
+                                || $user->can('fiscal_return'));
 
                         if (! $allowed) {
                             throw new \RuntimeException('Недостаточно прав для отмены фискального чека.');
@@ -186,10 +183,7 @@ class EditOrder extends EditRecord
 
                         $cashalotLog = $record->cashalotLogs()
                             ->where('status', 'success')
-                            ->where(function ($query) {
-                                $query->whereNull('payment_type')
-                                    ->orWhere('payment_type', '!=', 'Cashalot return');
-                            })
+                            ->sales()
                             ->latest('id')
                             ->first();
 
@@ -197,7 +191,7 @@ class EditOrder extends EditRecord
                             throw new \RuntimeException('Не найден успешный фискальный чек для сторно.');
                         }
 
-                        $returnLog = app(CashalotFiscalService::class)
+                        $returnLog = app(FiscalizationService::class)
                             ->fiscalizeReturnCheck($record, $cashalotLog, $user?->id);
 
                         Notification::make()
@@ -554,9 +548,11 @@ class EditOrder extends EditRecord
                 ->icon('heroicon-o-receipt-percent')
                 ->color('gray')
                 ->extraAttributes(['class' => 'hidden'])
-                ->action(function (): void {
-                    $this->sendCashalotReceiptFromSidebar();
-                }),
+                ->visible(fn () => \App\Models\Shop\CashalotLog::allowed('fiscal_manual'))
+                ->form([\Filament\Forms\Components\Select::make('prro_id')->label('Каса')
+                    ->options(fn () => \App\Models\Shop\Prro::options())
+                    ->default(fn () => \App\Models\Shop\Prro::automatic()?->id)->required()])
+                ->action(fn (array $data) => $this->sendCashalotReceiptFromSidebar((int) $data['prro_id'])),
 
             Action::make('open_order_journal_sidebar')
                 ->label(__('order.tabs.journal'))
@@ -964,8 +960,9 @@ class EditOrder extends EditRecord
         }
     }
 
-    public function sendCashalotReceiptFromSidebar(): void
+    private function sendCashalotReceiptFromSidebar(int $registerId): void
     {
+        abort_unless(\App\Models\Shop\CashalotLog::allowed('fiscal_manual'), 403);
         if (! $this->record?->exists) {
             return;
         }
@@ -976,7 +973,7 @@ class EditOrder extends EditRecord
         if (! $this->isCashalotFiscalPayment($payment) || ! $fiscalizeInCashalot) {
             Notification::make()
                 ->warning()
-                ->title('Cashalot: чек не відправлено')
+                ->title('ПРРО: чек не відправлено')
                 ->body('Для відправки потрібна оплата готівкою або POS-терміналом і увімкнений прапорець фіскалізації.')
                 ->send();
 
@@ -1007,12 +1004,13 @@ class EditOrder extends EditRecord
             ])->saveQuietly();
 
             $this->record->refresh();
-            $log = app(CashalotFiscalService::class)->fiscalizeOfflinePaidOrder($this->record);
+            $log = app(FiscalizationService::class)->fiscalizeOfflinePaidOrder($this->record,
+                \App\Models\Shop\Prro::where('is_active', true)->findOrFail($registerId));
 
             if ($log === null) {
                 Notification::make()
                     ->warning()
-                    ->title('Cashalot вимкнено')
+                    ->title('ПРРО вимкнено')
                     ->body('Перевірте налаштування cashalot.enabled.')
                     ->send();
 
@@ -1031,13 +1029,13 @@ class EditOrder extends EditRecord
 
             Notification::make()
                 ->danger()
-                ->title('Cashalot: помилка фіскалізації')
+                ->title('ПРРО: помилка фіскалізації')
                 ->body(trim((string) ($log->error_message ?? $log->error_code ?? 'Невідома помилка')))
                 ->send();
         } catch (\Throwable $exception) {
             Notification::make()
                 ->danger()
-                ->title('Cashalot: exception')
+                ->title('ПРРО: exception')
                 ->body($exception->getMessage())
                 ->send();
         }

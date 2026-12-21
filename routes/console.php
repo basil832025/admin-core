@@ -45,3 +45,20 @@ if (config('project.name') === 'duxi') {
         ->everyFifteenMinutes()
         ->withoutOverlapping();
 }
+
+Schedule::call(function () {
+    \App\Models\Shop\CashalotLog::query()->whereNotNull('external_id')
+        ->where('updated_at', '<', now()->subMinute())
+        ->where(function ($q) {
+            $q->whereIn('status', ['queued', 'retry'])
+                ->orWhere(fn ($q) => $q->where('provider', 'checkbox')->whereIn('status', ['pending', 'unknown']));
+        })
+        ->whereRaw('(select count(*) from bs_shop_fiscal_attempts a where a.receipt_id = bs_cashalot_logs.id) < 5')
+        ->oldest('updated_at')->limit(25)->get()->each(function ($receipt) {
+            try {
+                app(\App\Services\FiscalizationService::class)->process($receipt);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        });
+})->name('prro:reconcile')->everyMinute()->withoutOverlapping();

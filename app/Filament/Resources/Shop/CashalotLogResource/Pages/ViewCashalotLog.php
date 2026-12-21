@@ -19,6 +19,21 @@ class ViewCashalotLog extends ViewRecord
             ->schema([
                 Section::make('Основне')
                     ->schema([
+                        TextEntry::make('provider')->label('Сервіс'),
+                        TextEntry::make('prro.organization_name')->label('Організація'),
+                        TextEntry::make('register_number')->label('ПРРО'),
+                        TextEntry::make('external_id')->label('ID запиту')->copyable(),
+                        TextEntry::make('operation')->label('Операція'),
+                        TextEntry::make('source_id')->label('ID чека продажу'),
+                        TextEntry::make('payment_type')->label('Оплата'),
+                        TextEntry::make('check_sum')->label('Сума')->money('UAH'),
+                        TextEntry::make('email_status')->label('Email'),
+                        TextEntry::make('fiscalized_at')->label('Фіскалізовано')->dateTime(),
+                        TextEntry::make('attempts')->label('Історія спроб')->columnSpanFull()
+                            ->state(fn ($record) => \Illuminate\Support\Facades\DB::table('bs_shop_fiscal_attempts')
+                                ->where('receipt_id', $record->id)->orderByDesc('id')->get()
+                                ->map(fn ($a) => "$a->created_at • $a->action • $a->status • ".($a->user_id ?? 'авто'))->all())
+                            ->listWithLineBreaks(),
                         TextEntry::make('created_at')
                             ->label('Дата')
                             ->dateTime('d.m.Y H:i'),

@@ -10,8 +10,8 @@ use Filament\Forms\Form;
 use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
-use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
 class PrroResource extends Resource
@@ -19,10 +19,15 @@ class PrroResource extends Resource
     protected static ?string $model = Prro::class;
 
     protected static ?string $navigationIcon = 'heroicon-o-key';
+
     protected static ?string $navigationLabel = 'ПРРО';
+
     protected static ?string $modelLabel = 'ПРРО';
+
     protected static ?string $pluralModelLabel = 'ПРРО';
+
     protected static ?string $navigationGroup = null;
+
     protected static ?int $navigationSort = 96;
 
     protected static function canAccessModule(): bool
@@ -47,18 +52,51 @@ class PrroResource extends Resource
         return static::canAccessModule();
     }
 
+    public static function canCreate(): bool
+    {
+        return \App\Models\Shop\CashalotLog::allowed('create_shop::prro');
+    }
+
+    public static function canEdit(\Illuminate\Database\Eloquent\Model $record): bool
+    {
+        return \App\Models\Shop\CashalotLog::allowed('update_shop::prro');
+    }
+
+    public static function canDelete(\Illuminate\Database\Eloquent\Model $record): bool
+    {
+        return \App\Models\Shop\CashalotLog::allowed('delete_shop::prro')
+            && ! $record->use_for_liqpay && ! \App\Models\Shop\CashalotLog::where('prro_id', $record->id)->exists();
+    }
+
     public static function form(Form $form): Form
     {
         return $form->schema([
             Forms\Components\Section::make('Данные ПРРО')
                 ->columns(2)
                 ->schema([
+                    Forms\Components\Select::make('provider')->label('Сервіс ПРРО')
+                        ->options(['cashalot' => 'Cashalot', 'checkbox' => 'Checkbox'])
+                        ->default('cashalot')->required()->live()->disabledOn('edit')
+                        ->afterStateUpdated(fn ($state, Forms\Set $set) => $set('is_test', $state === 'checkbox')),
+                    Forms\Components\Toggle::make('is_test')->label('Тестовий ПРРО')->default(fn (Forms\Get $get) => $get('provider') === 'checkbox')
+                        ->helperText('Для Checkbox режим має збігатися з реальною касою.'),
+                    Forms\Components\TextInput::make('checkbox_license')->label('Ліцензійний ключ Checkbox')
+                        ->password()->autocomplete('new-password')->dehydrated(fn ($state) => filled($state))
+                        ->required(fn (?Prro $record) => ! $record)->visible(fn (Forms\Get $get) => $get('provider') === 'checkbox'),
+                    Forms\Components\TextInput::make('checkbox_pin')->label('PIN касира')
+                        ->password()->autocomplete('new-password')->dehydrated(fn ($state) => filled($state))
+                        ->required(fn (?Prro $record) => ! $record)->visible(fn (Forms\Get $get) => $get('provider') === 'checkbox'),
+                    Forms\Components\TextInput::make('checkbox_tax')->label('Код податку Checkbox')->integer()->minValue(0)->maxValue(65535)
+                        ->visible(fn (Forms\Get $get) => $get('provider') === 'checkbox'),
+                    Forms\Components\Toggle::make('checkbox_sms')->label('Надіслати SMS через Checkbox')
+                        ->visible(fn (Forms\Get $get) => $get('provider') === 'checkbox'),
                     Forms\Components\DatePicker::make('registered_at')
                         ->label('Дата регистрации')
                         ->default(now()->toDateString())
                         ->required(),
 
                     Forms\Components\DatePicker::make('certificate_expires_at')
+                        ->visible(fn (Forms\Get $get) => $get('provider') === 'cashalot')
                         ->label('Дата окончания сертификата')
                         ->nullable(),
 
@@ -73,33 +111,32 @@ class PrroResource extends Resource
                         ->maxLength(255),
 
                     Forms\Components\TextInput::make('key_password')
+                        ->visible(fn (Forms\Get $get) => $get('provider') === 'cashalot')
                         ->label('Пароль ключа')
                         ->password()
-                        ->revealable()
+                        ->autocomplete('new-password')->required(fn (?Prro $record) => ! $record)->dehydrated(fn ($state) => filled($state))
                         ->maxLength(255),
 
                     Forms\Components\FileUpload::make('certificate_path')
+                        ->visible(fn (Forms\Get $get) => $get('provider') === 'cashalot')
                         ->label('Сертификат')
                         ->disk('local')
                         ->directory('prro/certificates')
                         ->visibility('private')
                         ->helperText('Загрузите файл сертификата .CRT, .CER или .PEM (PEM и DER определяются автоматически)')
-                        ->downloadable()
-                        ->openable()
                         ->required(fn (?Prro $record): bool => $record === null),
 
                     Forms\Components\FileUpload::make('key_path')
+                        ->visible(fn (Forms\Get $get) => $get('provider') === 'cashalot')
                         ->label('Ключ')
                         ->disk('local')
-                        ->directory('prro/keys')
+                        ->storeFiles(false)->maxSize(32)
                         ->visibility('private')
                         ->helperText('Загрузите файл ключа .ZS2 или .JKS')
-                        ->downloadable()
-                        ->openable()
                         ->required(fn (?Prro $record): bool => $record === null),
 
                     Forms\Components\Toggle::make('use_for_liqpay')
-                        ->label('Использовать в LiqPay на сайте')
+                        ->label('Автоматична фіскалізація на сайті')
                         ->helperText('Может быть включено только у одной записи')
                         ->live()
                         ->afterStateUpdated(function ($state, Forms\Set $set): void {
@@ -114,21 +151,6 @@ class PrroResource extends Resource
                         ->required(),
                 ]),
 
-            Forms\Components\Section::make('Base64')
-                ->collapsed()
-                ->schema([
-                    Forms\Components\Textarea::make('certificate_base64')
-                        ->label('Сертификат (base64)')
-                        ->rows(4)
-                        ->disabled()
-                        ->dehydrated(false),
-
-                    Forms\Components\Textarea::make('key_base64')
-                        ->label('Ключ (base64)')
-                        ->rows(4)
-                        ->disabled()
-                        ->dehydrated(false),
-                ]),
         ]);
     }
 
@@ -136,6 +158,8 @@ class PrroResource extends Resource
     {
         return $table
             ->columns([
+                Tables\Columns\TextColumn::make('provider')->label('Сервіс')->badge(),
+                Tables\Columns\IconColumn::make('is_test')->label('Тест')->boolean(),
                 Tables\Columns\TextColumn::make('registered_at')
                     ->label('Дата регистрации')
                     ->date('d.m.Y')
@@ -157,7 +181,7 @@ class PrroResource extends Resource
                     ->sortable(),
 
                 Tables\Columns\IconColumn::make('use_for_liqpay')
-                    ->label('LiqPay')
+                    ->label('Для сайту')
                     ->boolean(),
 
                 Tables\Columns\IconColumn::make('is_active')
@@ -170,11 +194,26 @@ class PrroResource extends Resource
                     ->sortable(),
             ])
             ->actions([
+                Tables\Actions\Action::make('testConnection')->label('Перевірити касу')
+                    ->visible(fn () => \App\Models\Shop\CashalotLog::allowed('page_CashalotShiftControl'))
+                    ->action(function (Prro $record) {
+                        try {
+                            $result = $record->provider === 'checkbox'
+                                ? (new \App\Services\CheckboxApiClient($record))->command('TransactionsRegistrarState')
+                                : (new \App\Services\CashalotApiClient(app(\App\Services\PrroConfigService::class)
+                                    ->getForCashalot($record)))->transactionsRegistrarState();
+                            $ok = strtolower($result['ErrorCode'] ?? 'ok') === 'ok';
+                            \Filament\Notifications\Notification::make()->title($ok ? 'З’єднання встановлено' : 'Помилка ПРРО')
+                                ->body(json_encode(array_intersect_key($result, array_flip(['cashier', 'signature', 'online',
+                                    'status', 'ErrorCode', 'ShiftId', 'NumFiscal'])), JSON_UNESCAPED_UNICODE))
+                                ->color($ok ? 'success' : 'danger')->send();
+                        } catch (\Throwable) {
+                            \Filament\Notifications\Notification::make()->danger()->title('Перевірте номер, режим каси й журнал команд')->send();
+                        }
+                    }),
                 Tables\Actions\EditAction::make(),
             ])
-            ->bulkActions([
-                Tables\Actions\DeleteBulkAction::make(),
-            ]);
+            ->bulkActions([]);
     }
 
     public static function getRelations(): array
@@ -193,8 +232,13 @@ class PrroResource extends Resource
 
     public static function prepareFormData(array $data, ?Prro $record = null): array
     {
+        if (! empty($data['use_for_liqpay'])) {
+            $data['is_active'] = true;
+        }
+        if (($record?->provider ?? $data['provider'] ?? '') === 'checkbox') {
+            return $data;
+        }
         static::validateCertificateFilePath($data['certificate_path'] ?? $record?->certificate_path);
-        static::validateKeyFilePath($data['key_path'] ?? $record?->key_path);
 
         $data['certificate_base64'] = static::resolveCertificateBase64ForPath(
             $data['certificate_path'] ?? null,
@@ -202,14 +246,26 @@ class PrroResource extends Resource
             $record?->certificate_base64,
         );
 
-        $data['key_base64'] = static::resolveBase64ForPath(
-            $data['key_path'] ?? null,
-            $record?->key_path,
-            $record?->key_base64,
-        );
-
-        if (! empty($data['use_for_liqpay'])) {
-            $data['is_active'] = true;
+        $file = $data['key_path'] ?? null;
+        unset($data['key_path']);
+        if ($file instanceof \Livewire\Features\SupportFileUploads\TemporaryUploadedFile) {
+            static::validateKeyFilePath($file->getClientOriginalName());
+            $content = $file->get();
+            if (! is_string($content) || $content === '') {
+                throw ValidationException::withMessages(['data.key_path' => 'Невірний файл ключа']);
+            }
+            $data['protected_key'] = base64_encode($content);
+            $data['key_base64'] = null;
+            $data['key_path'] = null;
+        } elseif (! $record) {
+            throw ValidationException::withMessages(['data.key_path' => 'Завантажте файл ключа']);
+        }
+        if ($record && blank($data['key_password'] ?? null)) {
+            unset($data['key_password']);
+        }
+        if (filled($data['key_password'] ?? null)) {
+            $data['protected_password'] = $data['key_password'];
+            $data['key_password'] = null;
         }
 
         return $data;
@@ -241,29 +297,11 @@ class PrroResource extends Resource
         )->validate();
     }
 
-    protected static function resolveBase64ForPath(?string $newPath, ?string $oldPath, ?string $oldBase64): ?string
-    {
-        $path = $newPath ?: $oldPath;
-        if (! $path) {
-            return null;
-        }
-
-        if ($oldPath === $path && ! empty($oldBase64)) {
-            return $oldBase64;
-        }
-
-        if (! Storage::disk('local')->exists($path)) {
-            return $oldBase64;
-        }
-
-        return base64_encode(Storage::disk('local')->get($path));
-    }
-
     protected static function resolveCertificateBase64ForPath(?string $newPath, ?string $oldPath, ?string $oldBase64): ?string
     {
         $path = $newPath ?: $oldPath;
         if (! $path) {
-            return null;
+            return $oldBase64;
         }
 
         if ($oldPath === $path && ! empty($oldBase64)) {
@@ -302,9 +340,9 @@ class PrroResource extends Resource
 
         return $decoded;
     }
+
     public static function getNavigationGroup(): ?string
     {
         return __('admin.nav.groups.settings');
     }
-
 }

@@ -9,7 +9,33 @@ class CashalotLog extends Model
 {
     protected $table = 'bs_cashalot_logs';
 
+    public function scopeSales(\Illuminate\Database\Eloquent\Builder $query): void
+    {
+        $query->where(fn ($q) => $q->where('operation', 'sale')->orWhere(fn ($legacy) => $legacy
+            ->whereNull('operation')->where(fn ($type) => $type->whereNull('payment_type')
+            ->orWhere('payment_type', '!=', 'Cashalot return'))));
+    }
+
+    public function scopeReturns(\Illuminate\Database\Eloquent\Builder $query): void
+    {
+        $query->where(fn ($q) => $q->where('operation', 'return')->orWhere('payment_type', 'Cashalot return'));
+    }
+
+    public static function allowed(string $permission): bool
+    {
+        $user = auth('admin')->user();
+
+        return $user && ($user->hasRole(config('shield.super_admin.name', 'super_admin')) || $user->can($permission));
+    }
+
+    public function prro(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    {
+        return $this->belongsTo(Prro::class);
+    }
+
     protected $fillable = [
+        'provider', 'prro_id', 'duration_ms',
+        'operation', 'external_id', 'register_number', 'source_id', 'email_status', 'operator_id', 'test_mode',
         'shop_order_id',
         'liqpay_log_id',
         'status',

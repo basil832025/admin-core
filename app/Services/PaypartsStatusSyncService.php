@@ -5,12 +5,10 @@ namespace App\Services;
 use App\Enums\OrderStatus;
 use App\Enums\PaypartsBankTypeEnum;
 use App\Enums\PaymentMethodEnum;
-use App\Mail\CashalotReceiptMail;
 use App\Models\Shop\Order;
 use App\Models\Shop\PaypartsTransaction;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 
 class PaypartsStatusSyncService
 {
@@ -121,28 +119,13 @@ class PaypartsStatusSyncService
     private function fiscalizePaidOrder(Order $order, PaypartsTransaction $transaction): void
     {
         try {
-            $cashalotLog = app(CashalotFiscalService::class)->fiscalizePaidOrder($order, [
+            app(FiscalizationService::class)->fiscalizePaidOrder($order, [
                 'payment_id' => (string) ($transaction->order_id ?: $transaction->token ?: ''),
                 'paytype' => 'payparts',
                 'status' => (string) $transaction->status,
             ]);
-
-            if (! $cashalotLog || $cashalotLog->status !== 'success') {
-                return;
-            }
-
-            $order->loadMissing('clients');
-            $clientEmail = trim((string) ($order->clients?->email ?? ''));
-            if ($clientEmail === '' || ! filter_var($clientEmail, FILTER_VALIDATE_EMAIL)) {
-                return;
-            }
-
-            $mailKey = 'cashalot_receipt_mail_sent:' . $cashalotLog->id;
-            if (Cache::add($mailKey, true, now()->addDays(30))) {
-                Mail::to($clientEmail)->send(new CashalotReceiptMail($order, $cashalotLog));
-            }
         } catch (\Throwable $e) {
-            Log::error('Payparts status sync: Cashalot fiscalization failed', [
+            Log::error('Payparts status sync: PRRO fiscalization failed', [
                 'order_id' => $order->id,
                 'transaction_id' => $transaction->id,
                 'error' => $e->getMessage(),

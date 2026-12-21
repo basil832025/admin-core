@@ -1,0 +1,232 @@
+<?php
+
+namespace Tests\Unit;
+
+use App\Models\Shop\CashalotCommandLog;
+use App\Models\Shop\CashalotLog;
+use App\Models\Shop\Order;
+use App\Models\Shop\Prro;
+use App\Services\FiscalizationService;
+use Illuminate\Config\Repository;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Foundation\Application;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\TestCase;
+
+final class FiscalizationTest extends TestCase
+{
+    private Order $order;
+
+    private Prro $register;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $app = new Application(dirname(__DIR__, 2));
+        $app->instance('config', new Repository([
+            'database' => ['default' => 'isolated', 'connections' => [
+                'isolated' => ['driver' => 'sqlite', 'database' => ':memory:'],
+            ]],
+            'app' => ['cipher' => 'AES-256-CBC', 'key' => random_bytes(32)],
+            'cache' => ['default' => 'array', 'stores' => ['array' => ['driver' => 'array']]],
+            'cashalot' => ['enabled' => true, 'api_url' => 'https://cashalot.test/', 'send_to_consumer' => false],
+        ]));
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($app);
+        foreach (['Database\Database', 'Encryption\Encryption', 'Cache\Cache', 'Filesystem\Filesystem'] as $name) {
+            $app->register("Illuminate\\{$name}ServiceProvider");
+        }
+        $factory = $this->createStub(\Illuminate\Contracts\Auth\Factory::class);
+        $factory->method('guard')->willReturn($this->createStub(\Illuminate\Contracts\Auth\Guard::class));
+        $app->instance('auth', $factory);
+        $app->boot();
+        Http::preventStrayRequests();
+        self::assertSame(':memory:', DB::connection()->getDatabaseName());
+        foreach (['*create_shop_prros_table', '*create_cashalot_logs_table', '*create_cashalot_command_logs_table',
+            '*add_consumer_send_fields_to_cashalot_logs_table', '*add_payment_type_and_check_sum_to_cashalot_logs_table',
+            '*add_fiscal_providers'] as $name) {
+            (require glob(base_path("database/migrations/{$name}.php"))[0])->up();
+        }
+        DB::statement('CREATE TABLE bs_shop_orders (id INTEGER PRIMARY KEY, deleted_at DATETIME, payment INTEGER, grand_total REAL)');
+        DB::table('bs_shop_orders')->insert(['id' => 12, 'payment' => 11, 'grand_total' => 95]);
+        $this->order = Order::findOrFail(12);
+        $item = new class extends Model {};
+        $item->forceFill(['qty' => 2, 'unit_price' => 50, 'title' => 'Product'])->setRelation('product', null);
+        $this->order->setRelation('items', new Collection([$item]))->setRelation('lastLiqpayLog', null);
+        $this->register = Prro::create(['organization_name' => 'Demo', 'registered_at' => '2026-01-01',
+            'provider' => 'checkbox', 'prro_number' => '123', 'checkbox_license' => 'demo-license',
+            'checkbox_pin' => 'demo-pin', 'is_test' => true, 'is_active' => true, 'use_for_liqpay' => true]);
+    }
+
+    protected function tearDown(): void
+    {
+        Model::clearBootedModels();
+        Model::unsetConnectionResolver();
+        Model::unsetEventDispatcher();
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication(null);
+        Application::setInstance(null);
+        parent::tearDown();
+    }
+
+    private function fakeCheckbox(bool $timeout = false): void
+    {
+        Http::fake([
+            '*/signinPinCode' => Http::response(['access_token' => 'demo-token']),
+            '*/cash-registers/info' => Http::response(['id' => 'register', 'fiscal_number' => '123', 'is_test' => true]),
+            '*/cashier/shift' => Http::response(['status' => 'OPENED', 'cash_register' => ['fiscal_number' => '123']]),
+            '*/receipts/sell' => function ($request) use ($timeout) {
+                if ($timeout) {
+                    throw new \Illuminate\Http\Client\ConnectionException('timeout');
+                }
+
+                return Http::response(['id' => $request['id'], 'total_sum' => 9500,
+                    'fiscal_code' => 'F123', 'status' => 'DONE']);
+            },
+            '*/receipts/*' => fn ($request) => Http::response(['id' => basename($request->url()),
+                'total_sum' => 9500, 'fiscal_code' => 'F123', 'status' => 'DONE']),
+        ]);
+    }
+
+    public function test_sale_is_unique_and_refund_uses_original_register(): void
+    {
+        $this->fakeCheckbox();
+        $service = new FiscalizationService;
+        $sale = $service->fiscalizePaidOrder($this->order, ['status' => 'sandbox']);
+        self::assertSame('success', $sale->status, json_encode($sale));
+        self::assertSame(500, $sale->request_payload['discounts'][0]['value']);
+        self::assertSame(2000, $sale->request_payload['goods'][0]['quantity']);
+        self::assertSame($sale->id, $service->fiscalizePaidOrder($this->order)->id);
+        $this->register->update(['use_for_liqpay' => false]);
+        $refund = $service->fiscalizeReturnCheck($this->order, $sale);
+        self::assertSame('success', $refund->status);
+        self::assertSame($sale->external_id, $refund->request_payload['related_receipt_id']);
+        self::assertTrue($refund->request_payload['goods'][0]['is_return']);
+        self::assertSame(2, CashalotLog::count());
+        self::assertStringNotContainsString('demo-', CashalotCommandLog::all()->toJson());
+        self::assertStringNotContainsString('demo-', json_encode(DB::table('bs_shop_prros')->first()));
+    }
+
+    public function test_unknown_response_only_triggers_lookup(): void
+    {
+        $this->fakeCheckbox(true);
+        $service = new FiscalizationService;
+        $log = $service->fiscalizePaidOrder($this->order);
+        self::assertSame('unknown', $log->status, json_encode($log));
+        $service->process($log);
+        self::assertSame('success', $log->status);
+        self::assertSame(1, CashalotCommandLog::where('command', 'receipts/sell')->count());
+    }
+
+    public function test_sandbox_cannot_reach_production_checkbox(): void
+    {
+        $this->register->update(['is_test' => false]);
+        $log = (new FiscalizationService)->fiscalizePaidOrder($this->order, ['status' => 'sandbox']);
+        self::assertSame('retry', $log->status);
+        Http::assertNothingSent();
+    }
+
+    public function test_cashalot_uses_original_protocol_without_logging_keys(): void
+    {
+        $this->register->update(['provider' => 'cashalot', 'protected_key' => 'hidden-value',
+            'protected_password' => 'hidden-password', 'certificate_base64' => 'hidden-certificate']);
+        Http::fake(['cashalot.test/*' => Http::response(['ErrorCode' => 'OK', 'NumFiscal' => 'C123'])]);
+        $log = (new FiscalizationService)->fiscalizePaidOrder($this->order);
+        self::assertSame('success', $log->status, json_encode($log));
+        Http::assertSent(fn ($request) => $request['PrivateKey'] === 'hidden-value' && $request['Check']['CHECKHEAD']['TESTING']);
+        self::assertStringNotContainsString('hidden-', json_encode(DB::table('bs_cashalot_command_logs')->get()));
+    }
+
+    public function test_pending_receipt_is_polled_without_another_sale(): void
+    {
+        Http::fake([
+            '*/signinPinCode' => Http::response(['access_token' => 'demo-token']),
+            '*/cash-registers/info' => Http::response(['id' => 'reg', 'fiscal_number' => '123', 'is_test' => true]),
+            '*/cashier/shift' => Http::sequence()->push(null, 204)->push(['status' => 'OPENED', 'cash_register' => ['fiscal_number' => '123']]),
+            '*/shifts' => Http::response(['id' => 'abc', 'status' => 'OPENING'], 202),
+            '*/receipts/sell' => fn ($request) => Http::response(['id' => $request['id'], 'status' => 'CREATED'], 201),
+            '*/receipts/*' => fn ($request) => Http::response(['id' => basename($request->url()), 'status' => 'DONE',
+                'total_sum' => 9500, 'fiscal_code' => 'C123']),
+        ]);
+        $service = new FiscalizationService;
+        $log = $service->fiscalizePaidOrder($this->order);
+        self::assertSame('pending', $log->status, json_encode($log));
+        $service->process($log);
+        self::assertSame('success', $log->status);
+        self::assertSame(1, CashalotCommandLog::where('command', 'shifts')->count());
+        self::assertSame(1, CashalotCommandLog::where('command', 'receipts/sell')->count());
+    }
+
+    public function test_legacy_sales_and_command_secrets(): void
+    {
+        $existing = CashalotLog::create(['status' => 'success', 'shop_order_id' => 12, 'payment_type' => 'LiqPay']);
+        $service = new FiscalizationService;
+        self::assertSame($existing->id, $service->fiscalizePaidOrder($this->order)->id);
+        Http::assertNothingSent();
+        $command = CashalotCommandLog::create(['command' => 'example', 'request_payload' => [
+            'Password' => 'hidden', 'PrivateKey' => 'hidden', 'nested' => ['Certificate' => 'hidden'], 'NumFiscal' => 'test']]);
+        self::assertStringNotContainsString('hidden', $command->fresh()->toJson());
+        self::assertSame('test', $command->fresh()->request_payload['NumFiscal']);
+        $this->expectException(\LogicException::class);
+        $service->fiscalizeReturnCheck($this->order, $existing);
+    }
+
+    public function test_checkbox_shift_checks_register_and_preserves_signed_service_amount(): void
+    {
+        Http::fake([
+            '*/signinPinCode' => Http::response(['access_token' => 'demo-token']),
+            '*/cash-registers/info' => Http::response(['id' => 'reg', 'fiscal_number' => '123', 'is_test' => true]),
+            '*/cashier/shift' => Http::response(['id' => 's', 'status' => 'OPENED', 'cash_register' => ['fiscal_number' => '123']]),
+            '*/receipts/service' => Http::response(['id' => 'r', 'status' => 'DONE']),
+            '*/shifts/s/close' => Http::response(['id' => 's', 'status' => 'CLOSED', 'z_report' => ['id' => 'z']]),
+        ]);
+        $client = new \App\Services\CheckboxApiClient($this->register);
+        $client->command('RegisterCheck:ServiceIssue', ['service_issue_sum' => '12.34']);
+        Http::assertSent(fn ($request) => data_get($request->data(), 'payment.value') === -1234);
+        self::assertSame('z', $client->command('CloseShift')['z_report']['id']);
+    }
+
+    public function test_inconsistent_payment_cannot_create_a_receipt(): void
+    {
+        $receipt = (new FiscalizationService)->fiscalizePaidOrder($this->order, ['amount' => 5, 'currency' => 'UAH']);
+        self::assertSame('failed', $receipt->status);
+        self::assertSame('INVALID_CHECK', $receipt->error_code);
+        Http::assertNothingSent();
+    }
+
+    public function test_cashalot_delivery_failure_does_not_cancel_sale(): void
+    {
+        config(['cashalot.send_to_consumer' => true]);
+        $this->register->update(['provider' => 'cashalot', 'protected_key' => 'demo-key',
+            'protected_password' => 'demo-password', 'certificate_base64' => 'cert']);
+        Http::fake(['cashalot.test/*' => Http::response(['ErrorCode' => 'OK', 'NumFiscal' => 'SALE'])]);
+        CashalotLog::updating(function ($log) {
+            if ($log->consumer_status === 'skipped') {
+                throw new \RuntimeException('Simulated delivery failure');
+            }
+        });
+        $service = new FiscalizationService;
+        $log = $service->fiscalizePaidOrder($this->order);
+        self::assertSame('success', $log->fresh()->status);
+        self::assertSame('failed', $log->fresh()->consumer_status);
+        self::assertSame($log->id, $service->fiscalizePaidOrder($this->order)->id);
+        Http::assertSentCount(1);
+    }
+
+    public function test_editing_legacy_cashalot_preserves_credentials_without_uploaded_files(): void
+    {
+        $this->register->update(['provider' => 'cashalot', 'key_base64' => 'legacy-key',
+            'key_password' => 'legacy-password', 'certificate_base64' => 'legacy-cert']);
+        $data = \App\Filament\Resources\Shop\PrroResource::prepareFormData([
+            'organization_name' => 'Renamed', 'key_password' => '', 'key_path' => null, 'certificate_path' => null,
+        ], $this->register);
+        $this->register->update($data);
+        $config = app(\App\Services\PrroConfigService::class)->getForCashalot();
+        self::assertSame('legacy-key', $config['key']);
+        self::assertSame('legacy-password', $config['password']);
+        self::assertSame('legacy-cert', $config['certificate']);
+    }
+}

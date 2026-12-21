@@ -7,11 +7,10 @@ use App\Models\Location;
 use App\Models\Shop\Order;
 use App\Models\Shop\LiqPayLog;
 use App\Services\LiqPayService;
-use App\Services\CashalotFiscalService;
+use App\Services\FiscalizationService;
 use App\Services\ScheduleV2Service;
 use App\Enums\OrderStatus;
 use App\Enums\PaymentMethodEnum;
-use App\Mail\CashalotReceiptMail;
 use App\Mail\OrderClientMail;
 use App\Mail\OrderNotificationMail;
 use Illuminate\Http\Request;
@@ -101,9 +100,11 @@ class LiqPayController extends Controller
 
                 // Оплата может быть подтверждена спустя несколько минут после выбора
                 // слота. Не создаём новый заказ с уже прошедшим временем доставки.
-                $deliveryTimeIsValid = $this->ensure3pirogaDeliveryTimeIsValid($order);
+                $deliveryTimeIsValid = $wasAlreadyFinalized || $this->ensure3pirogaDeliveryTimeIsValid($order);
 
-                $order->status = $deliveryTimeIsValid ? OrderStatus::New : OrderStatus::OnHold;
+                if (!$wasAlreadyFinalized) {
+                    $order->status = $deliveryTimeIsValid ? OrderStatus::New : OrderStatus::OnHold;
+                }
                 $order->payment = PaymentMethodEnum::LIQPAY;
 
                 if (! $deliveryTimeIsValid) {
@@ -178,23 +179,9 @@ class LiqPayController extends Controller
                 }
 
                 try {
-                    $cashalotLog = app(CashalotFiscalService::class)->fiscalizePaidOrder($order, $payload);
-
-                    if ($cashalotLog && $cashalotLog->status === 'success') {
-                        $order->loadMissing('clients');
-
-                        $clientEmail = trim((string) ($order->clients?->email ?? ''));
-
-                        if ($clientEmail !== '' && filter_var($clientEmail, FILTER_VALIDATE_EMAIL)) {
-                            $mailKey = 'cashalot_receipt_mail_sent:' . $cashalotLog->id;
-
-                            if (Cache::add($mailKey, true, now()->addDays(30))) {
-                                Mail::to($clientEmail)->send(new CashalotReceiptMail($order, $cashalotLog));
-                            }
-                        }
-                    }
+                    app(FiscalizationService::class)->fiscalizePaidOrder($order, $payload);
                 } catch (\Throwable $e) {
-                    Log::error('LiqPay callback: Cashalot fiscalization failed', [
+                    Log::error('LiqPay callback: PRRO fiscalization failed', [
                         'order_id' => $order->id,
                         'error' => $e->getMessage(),
                     ]);
