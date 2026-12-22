@@ -12,8 +12,17 @@ class DuxiPerfumeCollectionsSeeder extends Seeder
 {
     public function run(): void
     {
-        if (config('project.name') !== 'duxi' || DB::connection()->getDatabaseName() !== 'duxi') {
-            throw new RuntimeException('This seeder requires the duxi project and database.');
+        $project = config('project.name');
+        if ($project !== 'duxi') {
+            throw new RuntimeException("Expected APP_PROJECT=duxi, got [{$project}]. Check the configuration cache.");
+        }
+
+        // Production uses DB_DATABASE, which may include a hosting account prefix.
+        $connection = DB::connection();
+        $expected = app()->environment('local') ? 'duxi' : config('database.connections.mysql.database');
+        if ($connection->getName() !== 'mysql' || ! is_string($expected) || trim($expected) === ''
+            || $connection->getDatabaseName() !== $expected) {
+            throw new RuntimeException('Check the DUXI MySQL connection, DB_DATABASE, DB_URL and configuration cache.');
         }
 
         DB::transaction(function (): void {
