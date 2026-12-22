@@ -18,6 +18,7 @@ final class SeviaBottles
         }
 
         return Product::query()
+            ->when(config('project.name') === 'duxi', fn ($query) => $query->where('slug', 'standartnii'))
             ->where(function ($query) use ($category): void {
                 $query
                     ->where('category_id', $category->id)
