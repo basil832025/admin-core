@@ -17,6 +17,7 @@ class CartService
 {
     const SESSION_KEY = 'cart.items'; // [ [product_id, qty, price, meta], ... ]
     private const COOKIE_KEY = 'guest_cart';
+    private const DUXI_OVERFLOW = 'duxi.guest_cart_overflow';
     private const COOKIE_MINUTES = 60 * 24 * 30;
 
     private ?Authenticatable $cachedUser = null;
@@ -1043,6 +1044,18 @@ class CartService
             return $this->guestCartCache = [];
         }
 
+        if (config('project.name') === 'duxi') {
+            if ($raw === 'session:v1') {
+                $this->guestCartLoaded = true;
+                return $this->guestCartCache = Session::get(self::DUXI_OVERFLOW, []);
+            }
+
+            // Unprefixed cookies still contain the previous JSON format.
+            if (str_starts_with($raw, 'z1:')) {
+                $raw = gzuncompress(base64_decode(substr($raw, 3), true)) ?: '[]';
+            }
+        }
+
         $decoded = json_decode($raw, true);
 
         $this->guestCartLoaded = true;
@@ -1083,13 +1096,29 @@ class CartService
         $this->guestCartLoaded = true;
         $this->guestCartCache = $normalized;
 
-        Cookie::queue(cookie(self::COOKIE_KEY, json_encode($normalized), self::COOKIE_MINUTES, '/', null, null, false, false, 'lax'));
+        if (config('project.name') === 'duxi') {
+            // Reserve room for Laravel encryption, URL encoding and cookie attributes.
+            $payload = 'z1:'.base64_encode(gzcompress(json_encode($normalized, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)));
+            if (strlen($payload) > 1700) {
+                Session::put(self::DUXI_OVERFLOW, $normalized);
+                $payload = 'session:v1';
+            } else {
+                Session::forget(self::DUXI_OVERFLOW);
+            }
+        } else {
+            $payload = json_encode($normalized);
+        }
+
+        Cookie::queue(cookie(self::COOKIE_KEY, $payload, self::COOKIE_MINUTES, '/', null, null, false, false, 'lax'));
     }
 
     private function forgetGuestCartItems(): void
     {
         $this->guestCartLoaded = true;
         $this->guestCartCache = [];
+        if (config('project.name') === 'duxi') {
+            Session::forget(self::DUXI_OVERFLOW);
+        }
         Cookie::queue(Cookie::forget(self::COOKIE_KEY));
     }
 
