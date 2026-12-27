@@ -202,6 +202,13 @@ class CatalogManager extends ListProducts
                 }
                 return $indicators;
             }),
+            Filter::make('discounted')
+                ->label('Товари зі знижкою')
+                ->visible(config('project.name') === 'duxi')
+                ->query(fn (Builder $query): Builder => $query->where(
+                    fn (Builder $products) => $products->whereColumn('old_price', '>', 'price')
+                        ->orWhereHas('variants', fn (Builder $variants) => $variants->whereColumn('old_price', '>', 'price'))
+                )),
             ...array_values($featureFilters),
         ]);
 
@@ -225,7 +232,7 @@ class CatalogManager extends ListProducts
                             array_values(array_filter(array_keys($featureFilters), fn (string $flag): bool => isset($filters[$flag])))
                         )),
                 ]),
-                Section::make('Додатково')->compact()->schema([$filters['category']]),
+                Section::make('Додатково')->compact()->schema(array_filter([$filters['discounted'] ?? null, $filters['category']])),
             ])
             ->filtersTriggerAction(fn (TableAction $action) => $action->button()->label('Фільтри')
                 ->color($this->getTable()->getActiveFiltersCount() ? 'primary' : 'gray')
