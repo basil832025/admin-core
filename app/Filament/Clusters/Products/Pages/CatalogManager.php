@@ -13,6 +13,8 @@ use App\Services\CatalogCacheService;
 use Filament\Actions;
 use Filament\Notifications\Notification;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Livewire\Attributes\Locked;
 use Filament\Facades\Filament;
 use Filament\Pages\SubNavigationPosition;
 use Filament\Tables\Columns\ViewColumn;
@@ -44,6 +46,19 @@ class CatalogManager extends ListProducts
     #[Url(as: 'category', history: true)]
     public ?int $category = null;
 
+    public const CATEGORY_SORTS = [
+        'manual' => 'Ручний порядок',
+        'name_asc' => 'Назва · А → Я',
+        'name_desc' => 'Назва · Я → А',
+        'id_asc' => 'Спочатку найстаріші',
+        'id_desc' => 'Спочатку найновіші',
+        'count_desc' => 'Спочатку більше товарів',
+        'count_asc' => 'Спочатку менше товарів',
+    ];
+
+    #[Locked]
+    public string $categorySort = 'manual';
+
     public string $categorySearch = '';
     public string $catalogView = 'table';
     public array $expandedProducts = [];
@@ -66,6 +81,11 @@ class CatalogManager extends ListProducts
         $view = session()->get('catalog.view.' . Filament::auth()->id(), 'table');
         $this->catalogView = in_array($view, ['table', 'cards', 'compact'], true) ? $view : 'table';
         parent::mount();
+
+        if (config('project.name') === 'duxi') {
+            $sort = Storage::disk('local')->get($this->categorySortPath());
+            $this->categorySort = isset(self::CATEGORY_SORTS[$sort]) ? $sort : 'manual';
+        }
 
         $this->catalogColumnOrder = $this->getSavedCatalogColumnOrder();
 
@@ -575,11 +595,53 @@ class CatalogManager extends ListProducts
         app(CatalogCacheService::class)->bump();
     }
 
+    private function categorySortPath(): string
+    {
+        return 'preferences/duxi/catalog-category-sort/' . Filament::auth()->id() . '.txt';
+    }
+
+    public function setCategorySort(string $sort): void
+    {
+        abort_unless(config('project.name') === 'duxi' && static::canAccess() && Filament::auth()->check(), 403);
+        abort_unless(isset(self::CATEGORY_SORTS[$sort]), 422);
+
+        if (! Storage::disk('local')->put($this->categorySortPath(), $sort)) {
+            Notification::make()->danger()->title('Не вдалося зберегти сортування груп')->send();
+            return;
+        }
+
+        $this->categorySort = $sort;
+    }
+
+    private function sortedCategories(Collection $categories): Collection
+    {
+        $descending = str_ends_with($this->categorySort, '_desc');
+
+        if (str_starts_with($this->categorySort, 'name_')) {
+            $locale = \App\Models\Setting::value('default_language_code') ?: app()->getLocale();
+            $collator = new \Collator($locale);
+            $collator->setStrength(\Collator::SECONDARY);
+            $collator->setAttribute(\Collator::NUMERIC_COLLATION, \Collator::ON);
+
+            return $categories->sortBy(
+                fn (ProductCategory $category) => $collator->getSortKey(trim($category->getTranslation('title', $locale) ?? '')),
+                SORT_STRING,
+                $descending
+            );
+        }
+
+        return match ($this->categorySort) {
+            'id_asc', 'id_desc' => $categories->sortBy('id', SORT_NUMERIC, $descending),
+            'count_asc', 'count_desc' => $categories->sortBy('products_count', SORT_NUMERIC, $descending),
+            default => $categories,
+        };
+    }
+
     public function reorderCategories(array $ids): void
     {
         abort_unless(config('project.name') === 'duxi' && static::canAccess()
             && auth('admin')->user()?->can('reorder_product::category'), 403);
-        if (filled($this->categorySearch)) {
+        if ($this->categorySort !== 'manual' || filled($this->categorySearch)) {
             return;
         }
 
@@ -639,7 +701,7 @@ class CatalogManager extends ListProducts
 
     public function categoryTree(): Collection
     {
-        $categories = $this->siteCategories();
+        $categories = $this->sortedCategories($this->siteCategories());
 
         $grouped = $categories->groupBy(fn (ProductCategory $category) => (int) ($category->parent_id ?? 0));
         $search = mb_strtolower(trim($this->categorySearch));

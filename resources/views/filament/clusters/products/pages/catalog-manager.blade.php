@@ -143,6 +143,30 @@
             <div class="catalog-manager-sidebar-heading">
                 <h2>Категорії</h2>
                 <div class="catalog-manager-sidebar-actions">
+                    @if(config('project.name') === 'duxi')
+                        <div style="position:relative" x-data="{ open: false }" x-on:click.outside="open = false"
+                             x-on:keydown.escape.stop="open = false; $refs.trigger.focus()">
+                            <button type="button" class="catalog-manager-sidebar-toggle" x-ref="trigger"
+                                    x-on:click="open = !open" x-bind:aria-expanded="open" aria-controls="category-sort-options"
+                                    title="Сортування груп · {{ $this::CATEGORY_SORTS[$categorySort] }}"
+                                    aria-label="Сортування груп · {{ $this::CATEGORY_SORTS[$categorySort] }}"
+                                    @if($categorySort !== 'manual') style="color:#ea4f0b;background:#fff7f2;border-color:#fed7c3" @endif>
+                                <x-heroicon-o-arrows-up-down />
+                            </button>
+                            <div id="category-sort-options" x-show="open" x-cloak
+                                 style="position:absolute;z-index:30;top:calc(100% + 6px);right:-72px;width:244px;padding:6px;background:white;border:1px solid #e2e8f0;border-radius:12px;box-shadow:0 8px 24px #0f172a20">
+                                <div style="padding:6px 10px;font-weight:600;font-size:14px">Сортування груп</div>
+                                @foreach($this::CATEGORY_SORTS as $key => $label)
+                                    <button type="button" class="catalog-manager-category {{ $categorySort === $key ? 'is-selected' : '' }}"
+                                            style="font-size:13px" aria-pressed="{{ $categorySort === $key ? 'true' : 'false' }}"
+                                            wire:click="setCategorySort('{{ $key }}')" x-on:click="open = false; $refs.trigger.focus()">
+                                        {{ $label }}
+                                        @if($categorySort === $key)<span aria-hidden="true">✓</span>@endif
+                                    </button>
+                                @endforeach
+                            </div>
+                        </div>
+                    @endif
                     <button type="button" class="catalog-manager-sidebar-toggle" x-on:click="toggleSidebar()" title="Згорнути категорії" aria-label="Згорнути категорії" x-bind:aria-expanded="sidebarOpen">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/><path d="M20 5v14"/></svg>
                     </button>
@@ -156,7 +180,7 @@
                 <span class="catalog-manager-category-label"><x-product-category-icon icon="custom:all-products" class="catalog-manager-category-icon" aria-hidden="true" /><span>Всі товари</span></span><span class="catalog-manager-count">{{ number_format(\App\Models\Shop\Product::query()->parents()->where(fn ($q) => $q->whereNull('is_imported')->orWhere('is_imported', false))->count(), 0, ',', ' ') }}</span>
             </button>
             @php($duxiTree = config('project.name') === 'duxi')
-            @php($sortGroups = $duxiTree && blank($categorySearch) && auth('admin')->user()?->can('reorder_product::category'))
+            @php($sortGroups = $duxiTree && $categorySort === 'manual' && blank($categorySearch) && auth('admin')->user()?->can('reorder_product::category'))
             <div class="catalog-manager-tree" @if($duxiTree) x-sortable x-on:end.stop="if ($event.oldIndex !== $event.newIndex) $wire.reorderCategories($event.target.sortable.toArray())" @endif>
                 @foreach ($this->categoryTree() as $node)
                     @include('filament.clusters.products.pages.partials.catalog-category-node', ['node' => $node, 'depth' => 0])
