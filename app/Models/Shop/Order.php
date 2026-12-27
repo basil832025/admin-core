@@ -340,7 +340,31 @@ class Order extends Model
 
         return max(0, (float) $final);
     }
-    // Что логировать
+    private ?string $deletionReason = null;
+
+    public function deleteWithReason(string $reason): bool
+    {
+        $this->deletionReason = trim(validator(['reason' => $reason], [
+            'reason' => ['required', 'string', 'max:1000', 'regex:/\S/u'],
+        ])->validate()['reason']);
+
+        try {
+            return (bool) $this->delete();
+        } finally {
+            $this->deletionReason = null;
+        }
+    }
+
+    public function tapActivity(\Spatie\Activitylog\Contracts\Activity $activity, string $event): void
+    {
+        if ($event === 'deleted' && $this->deletionReason !== null) {
+            $activity->properties = $activity->properties->merge([
+                'order_id' => $this->getKey(),
+                'deletion_reason' => $this->deletionReason,
+            ]);
+        }
+    }
+
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()

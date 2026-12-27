@@ -3209,6 +3209,8 @@ class OrderResource extends ShopOrderResource
                     ];
                 }),
 
+            static::cancellationReasonField(),
+
             Group::make([
                 Textarea::make('downgrade_reason')
                     ->label(__('order.fields.rollback_reason'))
@@ -3230,7 +3232,7 @@ class OrderResource extends ShopOrderResource
                                 return;
                             }
 
-                            if (! static::canSetStatus($to) || ! static::canDowngrade()) {
+                            if ($to === OrderStatus::Cancelled->value || ! static::canSetStatus($to) || ! static::canDowngrade()) {
                                 Notification::make()->danger()->title('Немає прав')->send();
                                 return;
                             }

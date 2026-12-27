@@ -29,6 +29,8 @@ return [
 
     'fields' => [
         'status'                => 'Status',
+        'cancel_reason' => 'Reason for cancelling the order',
+        'delete_reason' => 'Reason for deleting the order',
         'rollback_reason'       => 'Rollback reason',
         'order_sum'             => 'Order sum',
         'fixed_discount'        => 'Fixed discount',

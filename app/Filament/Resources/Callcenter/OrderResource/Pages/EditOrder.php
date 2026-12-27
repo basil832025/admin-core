@@ -20,7 +20,6 @@ use App\Services\OrderZoneSyncService;
 use App\Services\PrintNode\KitchenDuplicatePrintService;
 use App\Models\Setting;
 use Filament\Actions\Action;
-use Filament\Actions\DeleteAction;
 use Filament\Forms\Components\Actions;
 use Filament\Forms\Components\Actions\Action as FormAction;
 use Filament\Forms\Components\Grid;
@@ -575,8 +574,7 @@ class EditOrder extends EditRecord
                     'data-hotkey-label' => 'Alt+S',
                 ])
                 ->formId('form'),
-            DeleteAction::make()
-                ->label(__('order.actions.delete')),
+            OrderResource::deleteOrderAction(),
         ];
     }
 

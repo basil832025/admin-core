@@ -45,6 +45,10 @@ class OrderActivityFormatter
 
         $action = Arr::get($p, 'action');
 
+        if (filled($p['deletion_reason'] ?? null)) {
+            return __('order.fields.delete_reason') . ': ' . $p['deletion_reason'];
+        }
+
         // 1) адрес
         if ($action === 'address_changed' || Arr::hasAny($p, ['address_from', 'address_to'])) {
             return self::formatAddressChanged($p);

@@ -161,6 +161,39 @@ class OrderResource extends Resource
             ->columns(3);
     }
 
+    protected static function deletionReasonField(): Textarea
+    {
+        return Textarea::make('deletion_reason')
+            ->label(__('order.fields.delete_reason'))
+            ->required()->maxLength(1000)->rules(['regex:/\S/u'])->rows(3);
+    }
+
+    public static function deleteOrderAction(): \Filament\Actions\DeleteAction
+    {
+        return \Filament\Actions\DeleteAction::make()
+            ->label(__('order.actions.delete'))
+            ->form([static::deletionReasonField()])
+            ->databaseTransaction()
+            ->using(fn (Order $record, array $data): bool => $record->deleteWithReason($data['deletion_reason']));
+    }
+
+    protected static function cancellationReasonField(string $statusField = 'status'): Textarea
+    {
+        return Textarea::make('extra_reason')
+            ->label(__('order.fields.cancel_reason'))
+            ->visible(fn (Get $get): bool => $get($statusField) === OrderStatus::Cancelled->value)
+            ->afterStateHydrated(function (Textarea $component, ?Order $record): void {
+                if ($record?->status !== OrderStatus::Cancelled) {
+                    $component->state(null);
+                }
+            })
+            ->disabled(fn (?Order $record): bool => $record?->status === OrderStatus::Cancelled)
+            ->required(fn (?Order $record): bool => $record?->status !== OrderStatus::Cancelled)
+            ->maxLength(1000)->rules(['regex:/\S/u'])
+            ->dehydrateStateUsing(fn ($state) => trim((string) $state))
+            ->rows(3);
+    }
+
     // =========================
     //   Переиспользуемая форма модалки статусов
     // =========================
@@ -179,6 +212,8 @@ class OrderResource extends Resource
                 ->colors(OrderStatus::colorsMap())
                 ->default(fn (?Order $r) => $r?->status?->value ?? OrderStatus::New->value)
                 ->reactive(),
+
+            static::cancellationReasonField('status_ui'),
 
             Textarea::make('downgrade_reason')
                 ->label(__('order.fields.rollback_reason'))
@@ -1028,6 +1063,8 @@ class OrderResource extends Resource
                             $set('downgrade_pending', true);
                         }),
 
+                    static::cancellationReasonField(),
+
                     Group::make([
                         Textarea::make('downgrade_reason')
                             ->label(__('order.fields.rollback_reason'))
@@ -1046,7 +1083,7 @@ class OrderResource extends Resource
                                     $reason = (string) $get('downgrade_reason');
                                     if (! $to) return;
 
-                                    if (! static::canSetStatus($to) || ! static::canDowngrade()) {
+                                    if ($to === OrderStatus::Cancelled->value || ! static::canSetStatus($to) || ! static::canDowngrade()) {
                                         Notification::make()->danger()->title('Нет прав')->send();
                                         return;
                                     }
@@ -3099,7 +3136,14 @@ class OrderResource extends Resource
                         }
 
                         $reason = null;
-                        if ($newRank < $oldRank) {
+                        if ($to === OrderStatus::Cancelled) {
+                            $reason = trim((string) ($data['extra_reason'] ?? ''));
+                            if (blank($reason)) {
+                                Notification::make()->danger()->title(__('order.fields.cancel_reason'))->send();
+                                return;
+                            }
+                            $record->extra_reason = $reason;
+                        } elseif ($newRank < $oldRank) {
                             $reason = trim((string)($data['downgrade_reason'] ?? ''));
                             if ($reason === '') {
                                 Notification::make()->danger()->title('Укажите причину отката')->send();
@@ -3321,12 +3365,6 @@ class OrderResource extends Resource
                     }),
                 EditAction::make(),
             ])
-            ->groupedBulkActions([
-                DeleteBulkAction::make()->action(function () {
-                    Notification::make()->title("Now, now, don't be cheeky, leave some records for others to play with!")
-                        ->warning()->send();
-                }),
-            ])
             ->groups([
                 Tables\Grouping\Group::make('created_at')->label(__('order.filters.order_date'))->date()->collapsible()
                     // 👇 Фикс: принудительно сортируем по дате НОВЫЕ → СТАРЫЕ
@@ -3335,7 +3373,18 @@ class OrderResource extends Resource
                     ),
             ])
             ->bulkActions([
-                BulkActionGroup::make([ DeleteBulkAction::make(), ]),
+                BulkActionGroup::make([
+                    DeleteBulkAction::make()
+                        ->form([static::deletionReasonField()])
+                        ->databaseTransaction()
+                        ->using(function ($records, array $data): void {
+                            foreach ($records as $record) {
+                                if (! $record->trashed() && ! $record->deleteWithReason($data['deletion_reason'])) {
+                                    throw new \RuntimeException(__('order.actions.delete'));
+                                }
+                            }
+                        }),
+                ]),
             ]);
     }
 

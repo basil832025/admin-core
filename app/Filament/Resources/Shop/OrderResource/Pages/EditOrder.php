@@ -3,7 +3,6 @@
 namespace App\Filament\Resources\Shop\OrderResource\Pages;
 
 use App\Models\Shop\ClientAddress;
-use Filament\Actions\DeleteAction;
 use App\Filament\Resources\Shop\OrderResource;
 use Filament\Actions;
 use Filament\Resources\Pages\EditRecord;
@@ -39,8 +38,7 @@ class EditOrder extends EditRecord
                 ->label(__('order.actions.save'))
                 //   ->icon(Heroicons::class, 'outline-save') // указываем класс Filament\Icons\Heroicons
                 ->formId('form'), // <-- должно совпадать с ID вашей формы
-            DeleteAction::make()
-                ->label(__('order.actions.delete')),
+            OrderResource::deleteOrderAction(),
         ];
     }
 

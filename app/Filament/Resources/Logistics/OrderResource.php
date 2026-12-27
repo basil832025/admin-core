@@ -420,7 +420,14 @@ class OrderResource extends CallcenterOrderResource
                         }
 
                         $reason = null;
-                        if ($newRank < $oldRank) {
+                        if ($to === OrderStatus::Cancelled) {
+                            $reason = trim((string) ($data['extra_reason'] ?? ''));
+                            if (blank($reason)) {
+                                Notification::make()->danger()->title(__('order.fields.cancel_reason'))->send();
+                                return;
+                            }
+                            $record->extra_reason = $reason;
+                        } elseif ($newRank < $oldRank) {
                             $reason = trim((string) ($data['downgrade_reason'] ?? ''));
                             if ($reason === '') {
                                 Notification::make()->danger()->title('Укажите причину отката')->send();

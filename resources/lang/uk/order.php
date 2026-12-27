@@ -29,6 +29,8 @@ return [
 
     'fields' => [
         'status'                => 'Статус',
+        'cancel_reason' => 'Причина скасування замовлення',
+        'delete_reason' => 'Причина видалення замовлення',
         'rollback_reason'       => 'Причина відкату',
         'order_sum'             => 'Сума замовлення',
         'fixed_discount'        => 'Фіксована знижка',

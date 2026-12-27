@@ -29,6 +29,8 @@ return [
 
     'fields' => [
         'status'                => 'Статус',
+        'cancel_reason' => 'Причина отмены заказа',
+        'delete_reason' => 'Причина удаления заказа',
         'rollback_reason'       => 'Причина отката',
         'order_sum'             => 'Сумма заказа',
         'fixed_discount'        => 'Фиксированная скидка',
