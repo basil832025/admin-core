@@ -155,7 +155,9 @@
             <button type="button" class="catalog-manager-category {{ $category === null ? 'is-selected' : '' }}" wire:click="selectCategory(null)">
                 <span class="catalog-manager-category-label"><x-product-category-icon icon="custom:all-products" class="catalog-manager-category-icon" aria-hidden="true" /><span>Всі товари</span></span><span class="catalog-manager-count">{{ number_format(\App\Models\Shop\Product::query()->parents()->where(fn ($q) => $q->whereNull('is_imported')->orWhere('is_imported', false))->count(), 0, ',', ' ') }}</span>
             </button>
-            <div class="catalog-manager-tree">
+            @php($duxiTree = config('project.name') === 'duxi')
+            @php($sortGroups = $duxiTree && blank($categorySearch) && auth('admin')->user()?->can('reorder_product::category'))
+            <div class="catalog-manager-tree" @if($duxiTree) x-sortable x-on:end.stop="if ($event.oldIndex !== $event.newIndex) $wire.reorderCategories($event.target.sortable.toArray())" @endif>
                 @foreach ($this->categoryTree() as $node)
                     @include('filament.clusters.products.pages.partials.catalog-category-node', ['node' => $node, 'depth' => 0])
                 @endforeach
@@ -187,6 +189,9 @@
                     <div>
                         <h2>{{ $selected?->name ?? 'Всі товари' }} @if($selected)<span class="catalog-manager-badge">{{ $selected->products_count }} товарів</span>@endif</h2>
                     </div>
+                    @if($selected && $duxiTree)
+                        {{ $this->getAction('photoOrder') }}
+                    @endif
                     @if($selected && auth('admin')->user()?->can('update', $selected))
                         <a class="catalog-manager-edit" href="{{ \App\Filament\Clusters\Products\Resources\ProductCategoryResource::getUrl('edit', ['record' => $selected, 'source' => 'catalog', 'return_category' => $category]) }}">✎ Редагувати категорію</a>
                     @endif

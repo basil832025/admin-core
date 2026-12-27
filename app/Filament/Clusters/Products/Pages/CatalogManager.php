@@ -9,7 +9,10 @@ use App\Filament\Clusters\Products\Resources\ProductCategoryResource\RelationMan
 use App\Filament\Clusters\Products\Resources\ProductResource\Pages\ListProducts;
 use App\Models\Shop\ProductCategory;
 use App\Models\Shop\Product;
+use App\Services\CatalogCacheService;
 use Filament\Actions;
+use Filament\Notifications\Notification;
+use Illuminate\Support\Facades\DB;
 use Filament\Facades\Filament;
 use Filament\Pages\SubNavigationPosition;
 use Filament\Tables\Columns\ViewColumn;
@@ -497,6 +500,96 @@ class CatalogManager extends ListProducts
         $categoryId = (int) data_get($this->tableFilters, 'category.value', 0);
         $this->category = $categoryId > 0 ? $categoryId : null;
         $this->dispatch('catalog-filters-applied');
+    }
+
+    public function photoOrderAction(): Actions\Action
+    {
+        return Actions\Action::make('photoOrder')
+            ->label('Порядок товарів')->icon('heroicon-o-arrows-up-down')->color('gray')
+            ->visible(fn (): bool => config('project.name') === 'duxi' && $this->category
+                && static::canAccess() && ProductResource::canReorder())
+            ->modalHeading(fn () => 'Порядок товарів · ' . $this->selectedCategoryRecord()?->name)
+            ->modalWidth('5xl')->modalSubmitAction(false)->modalCancelActionLabel('Готово')
+            ->modalContent(fn () => view('filament.clusters.products.pages.partials.catalog-photo-order', [
+                'products' => $this->groupProducts()
+                    ->leftJoin('bs_product_product_category as pos', fn ($join) => $join
+                        ->on('pos.product_id', '=', 'bs_products.id')
+                        ->where('pos.product_category_id', $this->category))
+                    ->orderByRaw('CASE WHEN pos.sort_order IS NULL THEN 1 ELSE 0 END')
+                    ->orderBy('pos.sort_order')->orderBy('bs_products.sort')->orderBy('bs_products.id')
+                    ->get(['bs_products.id', 'title', 'main_image', 'sku', 'price']),
+            ]));
+    }
+
+    private function groupProducts(): Builder
+    {
+        return Product::query()->parents()
+            ->where(fn (Builder $q) => $q->whereNull('is_imported')->orWhere('is_imported', false))
+            ->where(fn (Builder $q) => $q->where('category_id', $this->category)
+                ->orWhereHas('categories', fn (Builder $categories) => $categories->whereKey($this->category)));
+    }
+
+    private function orderedIds(array $ids): array
+    {
+        validator(['ids' => $ids], ['ids' => 'array|min:2', 'ids.*' => 'integer|min:1|distinct'])->validate();
+
+        return array_values(array_map('intval', $ids));
+    }
+
+    public function reorderProducts(array $ids): void
+    {
+        abort_unless(config('project.name') === 'duxi' && static::canAccess() && ProductResource::canReorder()
+            && $this->category && $this->category === $this->getSelectedCategoryFilterId()
+            && $this->siteCategoryQuery()->whereKey($this->category)->exists(), 403);
+
+        $ids = $this->orderedIds($ids);
+        DB::transaction(function () use ($ids): void {
+            $current = $this->groupProducts()->orderBy('id')->lockForUpdate()->pluck('id')->all();
+            $expected = $ids;
+            sort($expected, SORT_NUMERIC);
+            if ($expected !== $current) {
+                Notification::make()->warning()->title('Список товарів змінився. Повторіть сортування.')->send();
+                return;
+            }
+
+            parent::reorderTable($ids);
+        }, 3);
+
+        $this->tableSortColumn = $this->tableSortDirection = null;
+        $this->flushCachedTableRecords();
+        app(CatalogCacheService::class)->bump();
+    }
+
+    public function reorderCategories(array $ids): void
+    {
+        abort_unless(config('project.name') === 'duxi' && static::canAccess()
+            && auth('admin')->user()?->can('reorder_product::category'), 403);
+        if (filled($this->categorySearch)) {
+            return;
+        }
+
+        $ids = $this->orderedIds($ids);
+        DB::transaction(function () use ($ids): void {
+            $parent = $this->siteCategoryQuery()->findOrFail($ids[0])->parent_id;
+            $siblings = $this->siteCategoryQuery()->where('parent_id', $parent)
+                ->orderBy('id')->lockForUpdate()->get(['id', 'order'])->keyBy('id');
+            $expected = $ids;
+            sort($expected, SORT_NUMERIC);
+            if ($expected !== $siblings->keys()->all()) {
+                Notification::make()->warning()->title('Список груп змінився. Повторіть сортування.')->send();
+                return;
+            }
+
+            foreach ($ids as $index => $id) {
+                $group = $siblings->get($id);
+                if ((int) $group->order !== $index + 1) {
+                    $group->updateQuietly(['order' => $index + 1]);
+                }
+            }
+        }, 3);
+
+        $this->catalogCategories = null;
+        app(CatalogCacheService::class)->bump();
     }
 
     public function moveCategory(int $categoryId, ?int $targetId, bool $asChild = false): void
