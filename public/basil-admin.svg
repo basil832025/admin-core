@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Basil Admin">
+<rect width="64" height="64" rx="15" fill="#000000"/>
+<path fill="white" fill-rule="evenodd" d="M7 15H20Q31 15 31 24Q31 29 26 31Q32 33 32 39Q32 49 20 49H7ZM14 21V28H19Q24 28 24 24.5Q24 21 19 21ZM14 34V43H20Q25 43 25 38.5Q25 34 20 34Z"/>
+<path fill="#ff7435" fill-rule="evenodd" d="M29 49L40 15H48L59 49H51L49 42H39L37 49ZM40.5 36H47.5L44 23Z"/>
+</svg>
