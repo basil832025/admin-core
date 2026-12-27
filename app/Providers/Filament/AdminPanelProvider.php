@@ -127,7 +127,9 @@ class AdminPanelProvider extends PanelProvider
            // ->authGuard('web') // <- явно
             ->authGuard('admin') // <- явно
             ->brandName('Basil Admin')
-            ->favicon(asset('basil-admin.svg'))
+            ->favicon(static fn (): string => 'data:image/svg+xml;base64,' . base64_encode(
+                file_get_contents(base_path('public/basil-admin.svg'))
+            ))
             ->login()
             ->homeUrl(fn (): string => AdminStartPage::resolveForCurrentUser())
            // ->viteTheme('resources/css/filament/admin/theme.css') // подключаем свои стили
