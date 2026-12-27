@@ -255,6 +255,21 @@ class CatalogManager extends ListProducts
             ...array_values($table->getColumns()),
         ];
 
+        if (config('project.name') === 'duxi') {
+            $editUrl = fn (Product $record): ?string => ! $this->isTableReordering() && ProductResource::canEdit($record)
+                ? ProductResource::getUrl('edit', array_filter([
+                    'record' => $record,
+                    'source' => 'catalog',
+                    'return_category' => $this->category,
+                ]))
+                : null;
+            foreach ($columns as $column) {
+                if (in_array($column->getName(), ['main_image', 'title'], true)) {
+                    $column->url($editUrl);
+                }
+            }
+        }
+
         $order = $this->getSavedCatalogColumnOrder();
         if ($order !== []) {
             $positions = array_flip($order);

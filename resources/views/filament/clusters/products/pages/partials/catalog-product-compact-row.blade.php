@@ -20,7 +20,7 @@
     @foreach($columns as $name => $column)
         <td class="catalog-compact-col-{{ str_replace('_', '-', $name) }}">
             @if($name === 'title')
-                <div class="catalog-compact-title" title="{{ $title }}"><span>{{ $isChild ? '↳ ' : '' }}{{ $title }}</span>@if(!$isChild && $record->variants_count)<small>{{ $record->variants_count }} варіанти</small>@endif</div>
+                <div class="catalog-compact-title" title="{{ $title }}"><span>{{ $isChild ? '↳ ' : '' }}@if($editUrl = (clone $column)->record($record)->getUrl())<a href="{{ $editUrl }}" class="hover:underline">{{ $title }}</a>@else{{ $title }}@endif</span>@if(!$isChild && $record->variants_count)<small>{{ $record->variants_count }} варіанти</small>@endif</div>
             @else
                 {{ (clone $column)->inline()->record($record)->viewData(['recordKey' => (string) $record->id]) }}
             @endif

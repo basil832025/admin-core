@@ -15,6 +15,9 @@
 @endphp
 
 <div x-data="{ failed: @js(!$url), triedFallback: false }" style="width:52px;height:52px;border-radius:8px;overflow:hidden;background:#f1f5f9;display:flex;align-items:center;justify-content:center;color:#94a3b8">
+    @if($editUrl = $getUrl())
+        <a href="{{ $editUrl }}" aria-label="Редагувати товар {{ $record->sku }}" style="display:flex;width:100%;height:100%;align-items:center;justify-content:center">
+    @endif
     @if($url)
         <img src="{{ $url }}" alt="" loading="lazy" width="52" height="52" x-show="!failed"
              x-on:error="if (!triedFallback && @js($fallbackUrl)) { triedFallback = true; $el.src = @js($fallbackUrl); } else { failed = true; }"
@@ -25,4 +28,7 @@
         <circle cx="8" cy="8" r="1.5" />
         <path d="m3 17 5-5 4 4 3-3 6 6" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
+    @if($editUrl)
+        </a>
+    @endif
 </div>
