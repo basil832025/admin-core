@@ -1274,12 +1274,10 @@ Route::get('/admin/clear-cache', function () {
         if (cache()->forget($key2)) $cleared[] = $key2;
     }
 
-    if (config('project.name') === 'duxi') {
-        foreach (array_unique([...$locales, 'uk', 'ru', 'en']) as $locale) {
-            $key = "st:all:{$locale}";
-            if (cache()->forget($key)) {
-                $cleared[] = $key;
-            }
+    foreach (array_unique([...$locales, 'uk', 'ru', 'en']) as $locale) {
+        $key = "st:all:{$locale}";
+        if (cache()->forget($key)) {
+            $cleared[] = $key;
         }
     }
 

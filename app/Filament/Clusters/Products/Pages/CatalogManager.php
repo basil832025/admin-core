@@ -82,10 +82,8 @@ class CatalogManager extends ListProducts
         $this->catalogView = in_array($view, ['table', 'cards', 'compact'], true) ? $view : 'table';
         parent::mount();
 
-        if (config('project.name') === 'duxi') {
-            $sort = Storage::disk('local')->get($this->categorySortPath());
-            $this->categorySort = isset(self::CATEGORY_SORTS[$sort]) ? $sort : 'manual';
-        }
+        $sort = Storage::disk('local')->get($this->categorySortPath());
+        $this->categorySort = isset(self::CATEGORY_SORTS[$sort]) ? $sort : 'manual';
 
         $this->catalogColumnOrder = $this->getSavedCatalogColumnOrder();
 
@@ -227,7 +225,6 @@ class CatalogManager extends ListProducts
             }),
             Filter::make('discounted')
                 ->label('Товари зі знижкою')
-                ->visible(config('project.name') === 'duxi')
                 ->query(fn (Builder $query): Builder => $query->where(
                     fn (Builder $products) => $products->whereColumn('old_price', '>', 'price')
                         ->orWhereHas('variants', fn (Builder $variants) => $variants->whereColumn('old_price', '>', 'price'))
@@ -275,18 +272,16 @@ class CatalogManager extends ListProducts
             ...array_values($table->getColumns()),
         ];
 
-        if (config('project.name') === 'duxi') {
-            $editUrl = fn (Product $record): ?string => ! $this->isTableReordering() && ProductResource::canEdit($record)
-                ? ProductResource::getUrl('edit', array_filter([
-                    'record' => $record,
-                    'source' => 'catalog',
-                    'return_category' => $this->category,
-                ]))
-                : null;
-            foreach ($columns as $column) {
-                if (in_array($column->getName(), ['main_image', 'title'], true)) {
-                    $column->url($editUrl);
-                }
+        $editUrl = fn (Product $record): ?string => ! $this->isTableReordering() && ProductResource::canEdit($record)
+            ? ProductResource::getUrl('edit', array_filter([
+                'record' => $record,
+                'source' => 'catalog',
+                'return_category' => $this->category,
+            ]))
+            : null;
+        foreach ($columns as $column) {
+            if (in_array($column->getName(), ['main_image', 'title'], true)) {
+                $column->url($editUrl);
             }
         }
 
@@ -541,7 +536,7 @@ class CatalogManager extends ListProducts
     {
         return Actions\Action::make('photoOrder')
             ->label('Порядок товарів')->icon('heroicon-o-arrows-up-down')->color('gray')
-            ->visible(fn (): bool => config('project.name') === 'duxi' && $this->category
+            ->visible(fn (): bool => $this->category
                 && static::canAccess() && ProductResource::canReorder())
             ->modalHeading(fn () => 'Порядок товарів · ' . $this->selectedCategoryRecord()?->name)
             ->modalWidth('5xl')->modalSubmitAction(false)->modalCancelActionLabel('Готово')
@@ -573,7 +568,7 @@ class CatalogManager extends ListProducts
 
     public function reorderProducts(array $ids): void
     {
-        abort_unless(config('project.name') === 'duxi' && static::canAccess() && ProductResource::canReorder()
+        abort_unless(static::canAccess() && ProductResource::canReorder()
             && $this->category && $this->category === $this->getSelectedCategoryFilterId()
             && $this->siteCategoryQuery()->whereKey($this->category)->exists(), 403);
 
@@ -597,12 +592,12 @@ class CatalogManager extends ListProducts
 
     private function categorySortPath(): string
     {
-        return 'preferences/duxi/catalog-category-sort/' . Filament::auth()->id() . '.txt';
+        return 'preferences/' . config('project.name') . '/catalog-category-sort/' . Filament::auth()->id() . '.txt';
     }
 
     public function setCategorySort(string $sort): void
     {
-        abort_unless(config('project.name') === 'duxi' && static::canAccess() && Filament::auth()->check(), 403);
+        abort_unless(static::canAccess() && Filament::auth()->check(), 403);
         abort_unless(isset(self::CATEGORY_SORTS[$sort]), 422);
 
         if (! Storage::disk('local')->put($this->categorySortPath(), $sort)) {
@@ -639,7 +634,7 @@ class CatalogManager extends ListProducts
 
     public function reorderCategories(array $ids): void
     {
-        abort_unless(config('project.name') === 'duxi' && static::canAccess()
+        abort_unless(static::canAccess()
             && auth('admin')->user()?->can('reorder_product::category'), 403);
         if ($this->categorySort !== 'manual' || filled($this->categorySearch)) {
             return;
@@ -671,31 +666,37 @@ class CatalogManager extends ListProducts
 
     public function moveCategory(int $categoryId, ?int $targetId, bool $asChild = false): void
     {
-        abort_unless(auth('admin')->user()?->can('reorder_product::category'), 403);
+        abort_unless(static::canAccess() && auth('admin')->user()?->can('reorder_product::category'), 403);
 
-        $category = ProductCategory::findOrFail($categoryId);
-        $target = $targetId ? ProductCategory::find($targetId) : null;
-
-        if ($category->is($target) || ($target && in_array($target->id, $category->getDescendantIds(), true))) {
+        if ($this->categorySort !== 'manual' || filled($this->categorySearch)) {
             return;
         }
 
-        $newParentId = $asChild ? $target?->id : ($target?->parent_id ?? -1);
-        $category->update(['parent_id' => $newParentId]);
+        DB::transaction(function () use ($categoryId, $targetId, $asChild): void {
+            $category = $this->siteCategoryQuery()->lockForUpdate()->findOrFail($categoryId);
+            $target = $targetId ? $this->siteCategoryQuery()->lockForUpdate()->findOrFail($targetId) : null;
 
-        if ($target) {
-            ProductCategory::query()
-                ->where('parent_id', $newParentId)
-                ->whereKeyNot($category->id)
-                ->orderBy('order')
-                ->get()
-                ->each(function (ProductCategory $item, int $index) use ($target, $category): void {
-                    $order = $item->id === $target->id ? $index + ($category->id < $target->id ? 0 : 1) : $index;
-                    $item->updateQuietly(['order' => $order]);
-                });
-        }
+            if ($category->is($target) || ($target && in_array($target->id, $category->getDescendantIds(), true))) {
+                return;
+            }
 
-        $this->catalogCategories = null;
+            $parent = ($asChild ? $target?->id : $target?->parent_id) ?? ProductCategory::defaultParentKey();
+            $siblings = $this->siteCategoryQuery()->where('parent_id', $parent)
+                ->whereKeyNot($categoryId)->orderBy('order')->orderBy('id')->lockForUpdate()->pluck('id')->all();
+            $position = $target && ! $asChild ? array_search($targetId, $siblings, true) : count($siblings);
+            array_splice($siblings, $position, 0, [$categoryId]);
+            if ($category->parent_id !== $parent) {
+                $category->update(['parent_id' => $parent]);
+            }
+            if (count($siblings) > 1) {
+                $this->reorderCategories($siblings);
+            } else {
+                $category->updateQuietly(['order' => 1]);
+                $this->catalogCategories = null;
+                app(CatalogCacheService::class)->bump();
+            }
+        }, 3);
+
         $this->dispatch('$refresh');
     }
 
