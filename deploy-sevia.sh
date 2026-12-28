@@ -56,11 +56,13 @@ if [[ -e public/storage || -L public/storage ]]; then
 else
     ln -s ../storage/app/public public/storage
 fi
-php artisan config:clear
+echo "Clearing Laravel caches (preserving shared application data)..."
+php artisan optimize:clear --except=cache
 composer dump-autoload --no-dev --optimize --no-interaction
 mkdir -p public/build/frontend-sevia public/vendor/frontend-sevia
 cp -a "$front/public/build/frontend-sevia/." public/build/frontend-sevia/
 cp -a "$front/public/." public/vendor/frontend-sevia/
+echo "Rebuilding configuration and Blade views..."
 php artisan config:cache
 php artisan view:cache
 echo "Deployment completed"

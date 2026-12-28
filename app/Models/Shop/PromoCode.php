@@ -68,7 +68,7 @@ class PromoCode extends Model
 
     private function qualifyingSubtotal(Order $order, float $programDiscount): float
     {
-        return round($order->items->reject(fn ($item) => $item->isPromoGift())
+        return round($order->items->reject(fn ($item) => $item->excludesPromotions())
             ->sum(fn ($item) => (float) $item->unit_price * (int) $item->qty) - $programDiscount, 2);
     }
 
@@ -94,7 +94,7 @@ class PromoCode extends Model
             'items.product.categories', 'items.product.mainCategory', 'items.product.attributeValues']);
 
         $item = $order->items
-            ->filter(fn ($item) => $item->product && ! $item->isPromoGift() && $item->qty > 0
+            ->filter(fn ($item) => $item->product && ! $item->excludesPromotions() && $item->qty > 0
                 && (float) $item->unit_price > self::GIFT_PRICE
                 && (! $productId || (int) $item->product_id === $productId)
                 && $this->itemMatchesConfiguredScope($item, [], $categoryIds, $valueIds, [], true, $values))
@@ -235,7 +235,7 @@ class PromoCode extends Model
         foreach ($rows as $index => $row) {
             $product = $row->product;
 
-            if (! $product || $row->isPromoGift() || $product->excludedFromPromotions()
+            if (! $product || $row->excludesPromotions() || $product->excludedFromPromotions()
                 || (config('project.name') === '3piroga' && ! empty($this->rules['exclude_discounted'])
                     && (float) $product->old_price > (float) $row->unit_price)) {
                 continue;
@@ -420,7 +420,7 @@ class PromoCode extends Model
         foreach ($order->items as $row) {
             $product = $row->product;
 
-            if (! $product) continue;
+            if (! $product || $row->excludesPromotions()) continue;
 
             if ($product->excludedFromPromotions()) {
                 continue;

@@ -38,6 +38,9 @@ final class SeviaBottles
 
     public static function resolve(array $meta, ?array $options): array
     {
+        if (! empty($meta['discovery_slot'])) {
+            return array_diff_key($meta, array_flip(['bottle_id', 'bottle_price', 'bottle_title', 'bottle_description', 'bottle_image']));
+        }
         if ($options === null) {
             return $meta;
         }

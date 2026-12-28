@@ -1048,6 +1048,9 @@ class GeneralSettings extends Page implements Forms\Contracts\HasForms
         $data['admin_settings'] = $this->normalizeAdminSettings($data['admin_settings'] ?? $this->admin_settings ?? []);
 
         $settings = Setting::current();
+        if (array_key_exists('discovery', $settings->admin_settings ?? [])) {
+            $data['admin_settings']['discovery'] = $settings->admin_settings['discovery'];
+        }
         $settings->update($data);
 
         $fresh = $settings->fresh();

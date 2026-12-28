@@ -617,6 +617,26 @@ class EditOrder extends EditRecord
         OrderResource::refreshOrderAfterItemsChange($this);
     }
 
+    public function changeDiscoveryBox(string $setId, string $key): void
+    {
+        abort_unless(\App\Services\Discovery::enabled() && OrderResource::canEdit($this->record), 403);
+        $item = $this->discoverySetItems($setId)->first(fn ($row) => data_get($row->meta, 'discovery_slot') === 1);
+        if (! $item) {
+            return;
+        }
+        $box = \App\Services\Discovery::boxes()[$key] ?? null;
+        if (! $box && ($key !== 'none' || \App\Services\Discovery::settings()['required'])) {
+            return;
+        }
+        $meta = \App\Services\Discovery::package($item->meta, $box ? $box + ['key' => $key] : null);
+        $item->update([
+            'meta' => $meta,
+            'unit_price' => \App\Services\Discovery::price($meta['discovery_original_price'], $meta['discovery_discount'])
+                + data_get($meta, 'discovery_box.paid', 0),
+        ]);
+        OrderResource::refreshOrderAfterItemsChange($this);
+    }
+
     public function replaceDiscoverySetSlot(string $setId, int $orderItemId, mixed $productId): void
     {
         $productId = (int) $productId;
@@ -632,9 +652,12 @@ class EditOrder extends EditRecord
             return;
         }
 
-        $data = OrderResource::discoveryProductOptionData($productId, $setId);
+        abort_unless(OrderResource::canEdit($this->record), 403);
+        $data = OrderResource::discoveryProductOptionData($productId, $setId, $item->meta ?? []);
 
-        if (! $data) {
+        if (! $data || (data_get($item->meta, 'discovery_duplicates') === false
+            && $this->discoverySetItems($setId)->where('id', '!=', $orderItemId)
+                ->contains('meta.discovery_root', $data['meta']['discovery_root']))) {
             return;
         }
 
@@ -651,12 +674,13 @@ class EditOrder extends EditRecord
     {
         $items = $this->discoverySetItems($setId);
 
-        if ($items->count() !== 5 || count($slots) !== 5) {
+        if ($items->isEmpty() || count($slots) !== $items->count() || count(array_unique(array_column($slots, 'itemId'))) !== $items->count()) {
             return;
         }
 
         $itemsById = $items->keyBy('id');
 
+        abort_unless(OrderResource::canEdit($this->record), 403);
         DB::transaction(function () use ($setId, $slots, $itemsById): void {
             foreach ($slots as $slot) {
                 $orderItemId = (int) ($slot['itemId'] ?? 0);
@@ -666,17 +690,25 @@ class EditOrder extends EditRecord
                     continue;
                 }
 
-                $data = OrderResource::discoveryProductOptionData($productId, $setId);
-
-                if (! $data) {
+                $item = $itemsById->get($orderItemId);
+                if ((int) $item->product_id === $productId) {
                     continue;
                 }
+                $data = OrderResource::discoveryProductOptionData($productId, $setId, $item->meta ?? []);
 
-                $itemsById->get($orderItemId)->update([
+                if (! $data) {
+                    throw \Illuminate\Validation\ValidationException::withMessages(['slots' => 'Аромат недоступний для цього сету.']);
+                }
+
+                $item->update([
                     'product_id' => $data['product_id'],
                     'unit_price' => $data['unit_price'],
                     'meta' => $data['meta'],
                 ]);
+            }
+            if (data_get($itemsById->first()->meta, 'discovery_duplicates') === false
+                && $itemsById->pluck('meta.discovery_root')->unique()->count() !== $itemsById->count()) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['slots' => 'Оберіть різні аромати.']);
             }
         });
 

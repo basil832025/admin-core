@@ -1748,7 +1748,8 @@ class OrderResource extends ShopOrderResource
             ->groupBy(fn (OrderItem $item): string => (string) data_get($item->meta, 'discovery_set_id'))
             ->map(function ($setItems, string $setId): array {
                 $setItems = $setItems->sortBy('id')->values();
-                $originalTotal = (float) $setItems->sum(fn (OrderItem $item): float => (float) data_get($item->meta, 'discovery_original_price', $item->unit_price) * (float) $item->qty);
+                $box = $setItems->pluck('meta.discovery_box')->filter()->first();
+                $originalTotal = ($box['price'] ?? 0) * $setItems->first()->qty + (float) $setItems->sum(fn (OrderItem $item): float => (float) data_get($item->meta, 'discovery_original_price', $item->unit_price) * (float) $item->qty);
                 $discountedTotal = (float) $setItems->sum(fn (OrderItem $item): float => (float) $item->unit_price * (float) $item->qty);
 
                 return [
@@ -1842,6 +1843,10 @@ class OrderResource extends ShopOrderResource
     {
         $items = $set['items'];
         $setSize = (int) $items->count();
+        $meta = $items->first()->meta;
+        $volume = (int) ($meta['volume'] ?? 3).' мл';
+        $percent = (float) ($meta['discovery_discount'] ?? 15);
+        $box = $items->pluck('meta.discovery_box')->filter()->first();
         $qty = (int) $set['qty'];
         $setId = (string) $set['id'];
         $setArg = static::wireArgument($setId);
@@ -1856,15 +1861,15 @@ class OrderResource extends ShopOrderResource
         $perSetDiscounted = $qty > 0 ? $discountedTotal / $qty : $discountedTotal;
         $html = '<div class="callcenter-order-hierarchy-group is-discovery" x-data=\'' .
             '{ setId: ' . $setArg . ', open: window.matchMedia("(max-width: 768px)").matches ? false : true, editing: false, activeSlot: null, slots: ' . $slotsJson .
-            ', originalSlots: ' . $slotsJson . ', beginEdit() { this.editing = true; this.open = true; }, cancelEdit() { this.slots = JSON.parse(JSON.stringify(this.originalSlots)); this.editing = false; }, openReplace(index) { this.activeSlot = Number(index); $wire.mountAction("menuCatalog", { mode: "set-replace", setId: this.setId, slotIndex: this.activeSlot, orderItemId: this.slots[this.activeSlot]?.itemId || 0, requiredVolume: "3 мл" }); }, applyReplacement(detail) { if (String(detail?.setId || "") !== String(this.setId)) return; const index = Number(detail?.slotIndex ?? -1); if (!this.slots[index]) return; if (Number(detail?.orderItemId || 0) !== Number(this.slots[index]?.itemId || 0)) return; const product = detail.product || {}; this.slots[index] = { ...this.slots[index], productId: Number(product.id || 0), name: product.name || product.title || "", brand: product.brand || "", article: product.article || "", priceLabel: product.priceLabel || "", image: product.image || "" }; this.editing = true; this.open = true; }, async saveComposition() { await $wire.saveDiscoverySetComposition(' . $setArg . ', this.slots); this.originalSlots = JSON.parse(JSON.stringify(this.slots)); this.editing = false; } }\' @discovery-menu-catalog-product-selected.window="applyReplacement($event.detail)">';
+            ', originalSlots: ' . $slotsJson . ', beginEdit() { this.editing = true; this.open = true; }, cancelEdit() { this.slots = JSON.parse(JSON.stringify(this.originalSlots)); this.editing = false; }, openReplace(index) { this.activeSlot = Number(index); $wire.mountAction("menuCatalog", { mode: "set-replace", setId: this.setId, slotIndex: this.activeSlot, orderItemId: this.slots[this.activeSlot]?.itemId || 0, requiredVolume: "' . $volume . '" }); }, applyReplacement(detail) { if (String(detail?.setId || "") !== String(this.setId)) return; const index = Number(detail?.slotIndex ?? -1); if (!this.slots[index]) return; if (Number(detail?.orderItemId || 0) !== Number(this.slots[index]?.itemId || 0)) return; const product = detail.product || {}; this.slots[index] = { ...this.slots[index], productId: Number(product.id || 0), name: product.name || product.title || "", brand: product.brand || "", article: product.article || "", priceLabel: product.priceLabel || "", image: product.image || "" }; this.editing = true; this.open = true; }, async saveComposition() { await $wire.saveDiscoverySetComposition(' . $setArg . ', this.slots); this.originalSlots = JSON.parse(JSON.stringify(this.slots)); this.editing = false; } }\' @discovery-menu-catalog-product-selected.window="applyReplacement($event.detail)">';
 
         $html .= '<div class="callcenter-order-hierarchy-row is-parent">';
         $html .= '<div class="callcenter-order-title">';
-        $html .= '<strong>DISCOVERY 53</strong>';
+        $html .= '<strong>DISCOVERY ' . $setSize . '×' . $volume . '</strong>';
         $html .= '<span>Сет із ' . e((string) $setSize) . ' ароматів</span>';
-        $html .= '<span class="callcenter-discovery-discount">15% · ' . e(static::formatOrderCompositionAmount((float) $set['discount'])) . '</span>';
+        $html .= '<span class="callcenter-discovery-discount">' . $percent . '% · ' . e(static::formatOrderCompositionAmount((float) $set['discount'])) . '</span>';
         $html .= '</div>';
-        $html .= '<div>3 мл</div>';
+        $html .= '<div>' . $volume . '</div>';
         $html .= '<div class="callcenter-order-qty">';
         $html .= '<button type="button" wire:click="changeDiscoverySetQuantity(' . $setArg . ', -1)">-</button>';
         $html .= '<input type="number" min="1" value="' . e((string) $qty) . '" wire:change="setDiscoverySetQuantity(' . $setArg . ', $event.target.value)">';
@@ -1875,7 +1880,7 @@ class OrderResource extends ShopOrderResource
         $html .= '<strong>' . e(static::formatOrderCompositionAmount($perSetDiscounted)) . '/сет</strong>';
         $html .= '</div>';
         $html .= '<div class="callcenter-order-total">' . e(static::formatOrderCompositionAmount($discountedTotal)) . '</div>';
-        $html .= '<div class="callcenter-order-discount is-set-discount">15%</div>';
+        $html .= '<div class="callcenter-order-discount is-set-discount">' . $percent . '%</div>';
         $html .= '<div class="callcenter-order-actions">';
         $html .= '<button type="button" title="Видалити сет" wire:confirm="Підтвердити видалення?" wire:click="removeDiscoverySet(' . $setArg . ')">×</button>';
         $html .= '</div>';
@@ -1884,8 +1889,8 @@ class OrderResource extends ShopOrderResource
         $html .= '<div class="callcenter-mobile-order-card is-discovery">';
         $html .= '<div class="callcenter-mobile-order-card-top">';
         $html .= '<div class="callcenter-mobile-order-card-info">';
-        $html .= '<strong>DISCOVERY 53</strong>';
-        $html .= '<span>3 мл · ' . e((string) $setSize) . ' ароматів · 15%</span>';
+        $html .= '<strong>DISCOVERY ' . $setSize . '×' . $volume . '</strong>';
+        $html .= '<span>' . $volume . ' · ' . $setSize . ' ароматів · ' . $percent . '%</span>';
         $html .= '</div>';
         $html .= '<button type="button" class="callcenter-mobile-order-delete" title="Видалити сет" @click.prevent.stop="$dispatch(\'callcenter-delete-request\', { type: \'discovery\', id: ' . $setArg . ' })">×</button>';
         $html .= '</div>';
@@ -1905,6 +1910,21 @@ class OrderResource extends ShopOrderResource
         $html .= '</div>';
 
         $html .= '<div class="callcenter-discovery-details">';
+        if ($box) {
+            $html .= '<div>Пакування · '.e($box['label']).' · '.e(static::formatOrderCompositionAmount($box['paid'])).' × '.$qty.'</div>';
+        }
+        if (\App\Services\Discovery::enabled()) {
+            $html .= '<label x-show="editing" x-cloak>Змінити пакування <select wire:change="changeDiscoveryBox('.$setArg.', $event.target.value)">';
+            $html .= '<option value="" disabled selected>Обрати коробку</option>';
+            if (! \App\Services\Discovery::settings()['required']) {
+                $html .= '<option value="none">Без коробки</option>';
+            }
+            foreach (\App\Services\Discovery::boxes() as $key => $option) {
+                $cost = \App\Services\Discovery::price($option['price'], ! empty($meta['discount_box']) ? $percent : 0);
+                $html .= '<option value="'.e($key).'">'.e($option['label'].' · '.$cost.' ₴').'</option>';
+            }
+            $html .= '</select></label>';
+        }
         $html .= '<div class="callcenter-discovery-summary">';
         $html .= '<span class="callcenter-discovery-toggle-icon" :class="open ? \'is-open\' : \'\'" @click.prevent="open = ! open" aria-hidden="true"></span>';
         $html .= '<button type="button" @click.prevent="open = ! open">Склад сету</button>';
@@ -1921,7 +1941,7 @@ class OrderResource extends ShopOrderResource
             $html .= '<div class="callcenter-order-product-line">' . static::renderOrderHoverImage($data['image']) . '<strong>' . e($data['name']) . '</strong></div>';
             $html .= '<span>' . e($data['brand']) . '</span>';
             $html .= '</div>';
-            $html .= '<div class="callcenter-discovery-child-volume">3 мл</div>';
+            $html .= '<div class="callcenter-discovery-child-volume">' . $volume . '</div>';
             $html .= '<div class="callcenter-discovery-child-need">' . e((string) $qty) . ' шт.</div>';
             $html .= '</div>';
         }
@@ -1934,7 +1954,7 @@ class OrderResource extends ShopOrderResource
             $html .= '<div class="callcenter-discovery-child-index">' . e((string) ($index + 1)) . '</div>';
             $html .= '<div class="callcenter-discovery-edit-current">';
             $html .= '<div class="callcenter-order-product-line"><span class="callcenter-order-hover-image" x-show="slots[' . e((string) $index) . '].image"><img :src="slots[' . e((string) $index) . '].image" alt=""></span><strong x-text="slots[' . e((string) $index) . '].name"></strong></div>';
-            $html .= '<span><span x-text="slots[' . e((string) $index) . '].brand"></span> · 3 мл · <span x-text="slots[' . e((string) $index) . '].priceLabel"></span> · арт. <span x-text="slots[' . e((string) $index) . '].article"></span></span>';
+            $html .= '<span><span x-text="slots[' . e((string) $index) . '].brand"></span> · ' . $volume . ' · <span x-text="slots[' . e((string) $index) . '].priceLabel"></span> · арт. <span x-text="slots[' . e((string) $index) . '].article"></span></span>';
             $html .= '</div>';
             $html .= '<button type="button" class="callcenter-discovery-replace-btn" @click.prevent="openReplace(' . e((string) $index) . ')">Замінити</button>';
             $html .= '</div>';
@@ -2230,8 +2250,26 @@ class OrderResource extends ShopOrderResource
         return $product ? static::productLabel($product, $locale) : null;
     }
 
-    public static function discoveryProductOptionData(int $productId, string $setId): ?array
+    public static function discoveryProductOptionData(int $productId, string $setId, array $snapshot = []): ?array
     {
+        if (isset($snapshot['discovery_slot']) && app()->bound('discovery.catalog')) {
+            $card = app('discovery.catalog')->discoveryCards([$productId], (int) $snapshot['volume'])->first();
+            if (! $card) {
+                return null;
+            }
+            $price = round($card['price'], 2);
+            return [
+                'product_id' => $card['cart_product_id'],
+                'unit_price' => \App\Services\Discovery::price($price, $snapshot['discovery_discount'])
+                    + data_get($snapshot, 'discovery_box.paid', 0),
+                'meta' => array_replace($snapshot, [
+                    'name' => $card['name'], 'brand' => $card['brand'], 'notes' => $card['notes'],
+                    'cart_label' => $card['cart_label'], 'discovery_original_price' => $price,
+                    'discovery_root' => $card['id'],
+                ]),
+            ];
+        }
+
         $product = Product::query()
             ->select(['id', 'title', 'short_name', 'parent_id', 'sku', 'code2', 'price'])
             ->with('parent:id,title,short_name,sku,code2')

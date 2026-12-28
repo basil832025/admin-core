@@ -620,7 +620,7 @@ class OrderPricing
 
         foreach ($order->items as $index => $item) {
             $product = $item->product;
-            if (! $product || $item->isPromoGift() || $product->excludedFromPromotions()) {
+            if (! $product || $item->excludesPromotions() || $product->excludedFromPromotions()) {
                 continue;
             }
 
@@ -703,7 +703,7 @@ class OrderPricing
 
         foreach ($order->items as $index => $item) {
             $product = $item->product;
-            if (! $product || $item->isPromoGift() || $product->excludedFromPromotions()) {
+            if (! $product || $item->excludesPromotions() || $product->excludedFromPromotions()) {
                 continue;
             }
 
@@ -877,7 +877,7 @@ class OrderPricing
         $subtotalEligible = (float) $order->items
             ->filter(function ($item) {
                 $p = $item->product;
-                if (! $p || $item->isPromoGift()) return false;
+                if (! $p || $item->excludesPromotions()) return false;
                 return ! $p->excludedFromPromotions();
             })
             ->sum('subtotal');
@@ -914,7 +914,7 @@ class OrderPricing
         $itemsAdjEligible = (float) $order->items
             ->filter(function ($item) {
                 $p = $item->product;
-                if (! $p || $item->isPromoGift()) return false;
+                if (! $p || $item->excludesPromotions()) return false;
                 return ! $p->excludedFromPromotions();
             })
             ->sum('discount_total');
@@ -979,7 +979,7 @@ class OrderPricing
         foreach ($order->items as $item) {
             $product = $item->product;
 
-            if (! $product || $item->isPromoGift() || $product->excludedFromPromotions()) {
+            if (! $product || $item->excludesPromotions() || $product->excludedFromPromotions()) {
                 continue;
             }
 
@@ -1074,7 +1074,7 @@ class OrderPricing
     private function buildFixedDiscountRecipientsMap(Order $order, FixedDiscount $discount): array
     {
         $items = $order->items
-            ->filter(fn (OrderItem $item) => ! $item->isPromoGift() && $item->product && ! $item->product->excludedFromPromotions() && (float) $item->unit_price > 0 && (int) $item->qty > 0)
+            ->filter(fn (OrderItem $item) => ! $item->excludesPromotions() && $item->product && ! $item->product->excludedFromPromotions() && (float) $item->unit_price > 0 && (int) $item->qty > 0)
             ->values();
 
         if ($items->isEmpty()) {

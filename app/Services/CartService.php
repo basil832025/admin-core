@@ -189,6 +189,7 @@ class CartService
             $volume,
             $discoveryFlag,
             $discoverySetId,
+            $discoveryFlag ? ($meta['discovery_slot'] ?? null) : null,
         ]))));
     }
 
@@ -453,7 +454,7 @@ class CartService
                 $row->qty = ($row->exists ? (int)$row->qty : 0) + $qty;
 
                 // если цена пришла — используем её, иначе оставляем существующую
-                if ($price !== null && $price > 0) {
+                if ($price !== null && ($price > 0 || ($price == 0 && isset($meta['discovery_slot'])))) {
                     $row->unit_price = $price;
                 }
 

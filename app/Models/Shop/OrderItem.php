@@ -47,6 +47,11 @@ class OrderItem extends Model
         return data_get($this->meta, 'line_type') === 'promo_gift';
     }
 
+    public function excludesPromotions(): bool
+    {
+        return $this->isPromoGift() || (isset($this->meta['discovery_slot']) && data_get($this->meta, 'discovery_stack') === false);
+    }
+
     public function isStageDone(string $stage): bool
     {
         return (bool) data_get($this->stage_flags, $stage, false);

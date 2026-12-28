@@ -351,7 +351,8 @@ trait HasMenuCatalogActions
         $setItem = $this->discoverySetItems($setId)
             ->firstWhere('id', $orderItemId);
 
-        if (! $setItem || ! OrderResource::discoveryProductOptionData($localProductId, $setId)) {
+        $option = $setItem ? OrderResource::discoveryProductOptionData($localProductId, $setId, $setItem->meta ?? []) : null;
+        if (! $option) {
             return;
         }
 
@@ -367,7 +368,10 @@ trait HasMenuCatalogActions
             setId: $setId,
             slotIndex: $slotIndex,
             orderItemId: $orderItemId,
-            product: OrderResource::discoveryProductCardPayload($product, config('app.locale', 'uk')),
+            product: [
+                'priceLabel' => number_format($option['meta']['discovery_original_price'], 2, ',', ' ').' ₴',
+                'volume' => $option['meta']['volume'],
+            ] + OrderResource::discoveryProductCardPayload($product, config('app.locale', 'uk')),
         );
 
         if (method_exists($this, 'unmountAction')) {
