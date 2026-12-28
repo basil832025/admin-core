@@ -27,7 +27,8 @@ class DiscoverySettings extends Page
 
     public static function canAccess(): bool
     {
-        return Discovery::enabled() && GeneralSettings::canAccess();
+        return Discovery::enabled()
+            && auth('admin')->user()?->can('page_DiscoverySettings');
     }
 
     public function mount(): void
