@@ -203,7 +203,7 @@ class CashalotApiClient
         return [(int) $m[1], (int) $m[2]];
     }
 
-    private function verifyGap(array $state, string $confirmedFiscal, bool $allowClose): array
+    private function verifyGap(array $state): array
     {
         [$local, $server] = $this->mismatchRange($state);
         $documents = [];
@@ -223,12 +223,10 @@ class CashalotApiClient
             $documents[$n] = ['Type' => $type, 'Fiscal' => (string) $doc['NumFiscal']];
         }
         $last = $documents[$server - 1];
-        if ($confirmedFiscal !== $last['Fiscal']) {
-            throw new \RuntimeException('Перевірте документ №'.($server - 1).' та введіть його фіскальний номер у формі синхронізації.');
-        }
+        $confirmedFiscal = $last['Fiscal'];
         $open = $last['Type'] === 'OpenShift';
-        if ($last['Type'] === 'ZRep' || ($open && ! $allowClose)) {
-            throw new \RuntimeException('Закриття зміни не підтверджено. Перевірте стан у Cashalot та дозвіл на автоматичне закриття.');
+        if ($last['Type'] === 'ZRep') {
+            throw new \RuntimeException('Останній документ — Z-звіт. Закриття зміни не підтверджено.');
         }
 
         $now = now('Europe/Kyiv');
@@ -262,19 +260,40 @@ class CashalotApiClient
         return ['Before' => $local, 'ServerNext' => $server, 'Documents' => $documents, 'WasOpen' => $open];
     }
 
-    public function synchronize(string $confirmedFiscal = '', bool $allowClose = false): array
+    public function previewSynchronization(): array
     {
-        return $this->exclusive(function () use ($confirmedFiscal, $allowClose) {
-            $state = $this->transactionsRegistrarState();
-            if (($state['ErrorCode'] ?? '') === 'InconsistentRegistrarState') {
-                $audit = $this->verifyGap($state, $confirmedFiscal, $allowClose);
-            } else {
-                $this->validateState($state);
-                $this->assertNoOfflineDocuments($state);
-                if ((int) $state['ShiftState'] !== 0 || $confirmedFiscal !== '' || $allowClose) {
-                    throw new \RuntimeException('Синхронізацію заблоковано. Перевірте стан зміни та оновіть дані каси.');
-                }
-                $audit = ['Before' => $state['NextLocalNum']];
+        return $this->exclusive(fn () => $this->inspectSynchronization());
+    }
+
+    private function inspectSynchronization(): array
+    {
+        $config = $this->prroConfig();
+        $register = ['Register' => (string) $config['numfiscal'], 'RegisterId' => $config['prro_id'] ?? null,
+            'Testing' => (bool) ($config['is_test'] ?? false)];
+        $state = $this->transactionsRegistrarState();
+        if (($state['ErrorCode'] ?? '') === 'InconsistentRegistrarState') {
+            return $register + $this->verifyGap($state);
+        }
+
+        $this->validateState($state);
+        $this->assertNoOfflineDocuments($state);
+        if ((int) $state['ShiftState'] !== 0) {
+            throw new \RuntimeException('Синхронізацію заблоковано. Зміна відкрита, розбіжності номерів не виявлено.');
+        }
+
+        return $register + ['Before' => (int) $state['NextLocalNum'], 'Documents' => [], 'WasOpen' => false];
+    }
+
+    public function synchronize(array $preview, bool $confirmed): array
+    {
+        if (! $confirmed || ! $preview) {
+            throw new \RuntimeException('Потрібні попередня перевірка та підтвердження синхронізації.');
+        }
+
+        return $this->exclusive(function () use ($preview) {
+            $audit = $this->inspectSynchronization();
+            if ($audit !== $preview) {
+                throw new \RuntimeException('Каса, зміна або документи змінилися. Відкрийте синхронізацію повторно.');
             }
             $result = $this->send([
                 'Command' => 'Cleanup',

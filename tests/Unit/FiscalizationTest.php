@@ -355,18 +355,18 @@ final class FiscalizationTest extends TestCase
         $closed = ['ErrorCode' => 'Ok', 'ShiftState' => 0, 'NextLocalNum' => 1589];
         $safe = $closed + ['OfflineDocumentsPresent' => false];
         Http::fakeSequence()->push(['ShiftState' => 1] + $safe)->push($closed)
-            ->push(['OfflineDocumentsPresent' => true] + $closed)->push($safe)
+            ->push(['OfflineDocumentsPresent' => true] + $closed)->push($safe)->push($safe)
             ->push(['ErrorCode' => 'Ok'])->push(['NextLocalNum' => 1592] + $safe);
         $api = new CashalotApiClient(['numfiscal' => '123']);
         for ($i = 0; $i < 3; $i++) {
             try {
-                $api->synchronize();
+                $api->previewSynchronization();
                 self::fail('Unsafe Cleanup');
             } catch (\RuntimeException $e) {
                 self::assertStringContainsString('заблоковано', $e->getMessage());
             }
         }
-        self::assertSame(1592, $api->synchronize()['NextLocalNum']);
+        self::assertSame(1592, $api->synchronize($api->previewSynchronization(), true)['NextLocalNum']);
         self::assertSame(1, CashalotCommandLog::where('command', 'Cleanup')->count());
         Http::assertSent(fn ($r) => $r['Command'] === 'Cleanup' && $r['Remove'] === false);
     }
@@ -419,14 +419,20 @@ final class FiscalizationTest extends TestCase
     public function test_cashalot_verified_shift_recovery(): void
     {
         $sequence = Http::fakeSequence();
-        foreach ($this->mismatchResponses() as $response) {
+        foreach (array_merge(array_slice($this->mismatchResponses(), 0, 6), $this->mismatchResponses()) as $response) {
             $sequence->push($response);
         }
-        $result = (new CashalotApiClient(['numfiscal' => '4001401122']))->synchronize('8554453974', true);
+        $api = new CashalotApiClient(['numfiscal' => '4001401122']);
+        $preview = $api->previewSynchronization();
+        self::assertSame('8554453974', $preview['Documents'][1591]['Fiscal']);
+        self::assertTrue($preview['WasOpen']);
+        Http::assertNotSent(fn ($r) => $r['Command'] === 'Cleanup');
+        $result = $api->synchronize(json_decode(json_encode($preview), true), true);
         self::assertSame('ZRep', $result['Documents'][1589]['Type']);
         self::assertSame(1594, $result['NextLocalNum']);
-        self::assertSame(['TransactionsRegistrarState', 'DocumentInfoByLocalNum', 'DocumentInfoByLocalNum',
-            'DocumentInfoByLocalNum', 'Shifts', 'TransactionsRegistrarState', 'Cleanup', 'TransactionsRegistrarState'],
+        $checks = ['TransactionsRegistrarState', 'DocumentInfoByLocalNum', 'DocumentInfoByLocalNum',
+            'DocumentInfoByLocalNum', 'Shifts', 'TransactionsRegistrarState'];
+        self::assertSame([...$checks, ...$checks, 'Cleanup', 'TransactionsRegistrarState'],
             CashalotCommandLog::orderBy('id')->pluck('command')->all());
     }
 
@@ -434,7 +440,9 @@ final class FiscalizationTest extends TestCase
     public function test_cashalot_blocks_unverified_recovery(string $case): void
     {
         $responses = $this->mismatchResponses();
+        $first = array_slice($responses, 0, 6);
         switch ($case) {
+            case 'document': $responses[1]['NumFiscal'] = '999'; break;
             case 'offline': $responses[0]['OfflineDocumentsPresent'] = true; break;
             case 'count': $responses[0]['ErrorMessage'] .= '1'; break;
             case 'sale': $responses[1]['DocClass'] = 'Check'; break;
@@ -443,12 +451,16 @@ final class FiscalizationTest extends TestCase
             case 'changed': $responses[5]['ErrorMessage'] = str_replace('1592', '1593', $responses[5]['ErrorMessage']); break;
         }
         $sequence = Http::fakeSequence();
-        foreach ($responses as $response) {
+        foreach (array_merge($first, $responses) as $response) {
             $sequence->push($response);
         }
+        $api = new CashalotApiClient(['numfiscal' => '4001401122']);
+        $preview = $api->previewSynchronization();
+        if ($case === 'wrong') {
+            $api = new CashalotApiClient(['numfiscal' => '456']);
+        }
         try {
-            (new CashalotApiClient(['numfiscal' => '4001401122']))->synchronize(
-                $case === 'wrong' ? '1591' : '8554453974', $case !== 'consent');
+            $api->synchronize($preview, $case !== 'consent');
             self::fail('Unexpected recovery');
         } catch (\RuntimeException $e) {
             self::assertSame(\RuntimeException::class, get_class($e));
@@ -458,6 +470,6 @@ final class FiscalizationTest extends TestCase
 
     public static function blockedRecoveryCases(): array
     {
-        return array_map(fn ($case) => [$case], ['offline', 'count', 'sale', 'revoked', 'history', 'changed', 'wrong', 'consent']);
+        return array_map(fn ($case) => [$case], ['offline', 'count', 'sale', 'revoked', 'history', 'changed', 'wrong', 'consent', 'document']);
     }
 }

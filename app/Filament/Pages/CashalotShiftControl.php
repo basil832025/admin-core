@@ -25,6 +25,9 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
      */
     public array $data = [];
 
+    #[\Livewire\Attributes\Locked]
+    public array $syncPreview = [];
+
     protected static ?string $navigationGroup = null;
 
     protected static ?string $navigationLabel = 'Управління змінами';
@@ -197,21 +200,36 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                 ->icon('heroicon-o-wrench-screwdriver')
                 ->color('danger')
                 ->requiresConfirmation()
-                ->modalHeading(fn () => 'Синхронізувати ПРРО '.Prro::find($this->data['prro_id'] ?? null)?->prro_number.'?')
-                ->modalDescription('Cleanup видалить локальні дані каси. Зупиніть роботу на всіх пристроях та звірте чеки. За розбіжності номерів дозволені лише службові документи зміни без офлайн-черги.')
+                ->mountUsing(function (Form $form, Action $action): void {
+                    abort_unless(static::canAccess(), 403);
+                    $this->syncPreview = [];
+                    $register = Prro::where('is_active', true)->where('provider', 'cashalot')
+                        ->findOrFail($this->data['prro_id'] ?? null);
+                    try {
+                        $config = app(\App\Services\PrroConfigService::class)->getForCashalot($register);
+                        $this->syncPreview = (new CashalotApiClient($config))->previewSynchronization();
+                    } catch (\Throwable $e) {
+                        Notification::make()->danger()->persistent()->title('Синхронізацію заблоковано')
+                            ->body(get_class($e) === \RuntimeException::class
+                                ? $e->getMessage() : 'Не вдалося перевірити касу. Перегляньте журнал команд.')->send();
+                        $action->cancel();
+                    }
+                    $form->fill(['confirmed' => false]);
+                })
+                ->modalHeading(fn () => 'Синхронізувати ПРРО '.($this->syncPreview['Register'] ?? '').'?')
+                ->modalContent(fn () => view('filament.pages.cashalot-sync-preview', ['audit' => $this->syncPreview]))
                 ->form([
-                    Forms\Components\TextInput::make('last_fiscal')
-                        ->label('Фіскальний номер останнього документа за розбіжності')
-                        ->helperText('Відніміть 1 від номера на сервері. Через «Документ за номером» знайдіть цей документ і введіть його NumFiscal. Якщо розбіжності немає, залиште поле порожнім.')
-                        ->maxLength(64),
-                    Forms\Components\Checkbox::make('allow_close')
-                        ->label('Підтверджую автоматичне закриття відкритої зміни та можливе формування Z-звіту')
-                        ->default(false),
+                    Forms\Components\Checkbox::make('confirmed')->accepted()
+                        ->label(fn () => ($this->syncPreview['WasOpen'] ?? false)
+                            ? 'Підтверджую очищення локальних даних, закриття зміни та можливе формування Z-звіту'
+                            : 'Підтверджую очищення локальних даних і синхронізацію'),
                 ])
-                ->modalSubmitActionLabel('Виконати Cleanup')
+                ->modalSubmitActionLabel('Синхронізувати')
                 ->action(function (array $data): void {
+                    $preview = $this->syncPreview;
+                    $this->syncPreview = [];
                     $this->call('Cleanup', fn (CashalotApiClient $api) => $api->synchronize(
-                        trim((string) ($data['last_fiscal'] ?? '')), ($data['allow_close'] ?? false) === true
+                        $preview, ($data['confirmed'] ?? false) === true
                     ));
                 }),
 
