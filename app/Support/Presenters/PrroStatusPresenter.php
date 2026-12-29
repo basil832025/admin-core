@@ -4,6 +4,23 @@ namespace App\Support\Presenters;
 
 final class PrroStatusPresenter
 {
+    private static function kyivTime(mixed $value): string
+    {
+        if (is_string($value) && preg_match('/^[1-9]\d{3}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?$/D', $value)) {
+            try {
+                $zone = new \DateTimeZone('Europe/Kyiv');
+                $date = new \DateTimeImmutable($value, $zone);
+                if (! \DateTimeImmutable::getLastErrors()) {
+                    return $date->setTimezone($zone)->format('d.m.Y H:i:s');
+                }
+            } catch (\Exception) {
+                return 'Час недоступний';
+            }
+        }
+
+        return 'Час недоступний';
+    }
+
     public static function present(array $data, string $provider, string $number, bool $test): array
     {
         $checkbox = $provider === 'checkbox';
@@ -104,6 +121,16 @@ final class PrroStatusPresenter
             $color = 'warning';
         }
 
-        return $base + compact('title', 'color', 'hint', 'rows', 'details', 'warnings');
+        $times = [];
+        if (in_array($state, ['OPENED', 'CLOSED', 'CLOSING'], true)) {
+            $times['Зміну відкрито'] = self::kyivTime($data['opened_at'] ?? null);
+            $times['Зміну закрито'] = match ($state) {
+                'CLOSED' => self::kyivTime($data['closed_at'] ?? null),
+                'CLOSING' => 'Закривається',
+                default => 'Ще не закрито',
+            };
+        }
+
+        return $base + compact('times', 'title', 'color', 'hint', 'rows', 'details', 'warnings');
     }
 }

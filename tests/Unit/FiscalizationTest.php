@@ -588,4 +588,57 @@ final class FiscalizationTest extends TestCase
         Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/api/v1/reports'));
         Http::assertSentCount(4);
     }
+
+    public function test_cashalot_shift_times_match_current_id(): void
+    {
+        Http::fakeSequence()->push(['ErrorCode' => 'Ok', 'ShiftState' => 0, 'ShiftId' => 12])
+            ->push(['ErrorCode' => 'Ok', 'Shifts' => [
+                ['ShiftId' => 11, 'Opened' => 'wrong'],
+                ['ShiftId' => 12, 'Opened' => '2026-12-29T07:00:00Z', 'Closed' => '2026-12-29T20:01:02+02:00'],
+            ]]);
+        $data = (new CashalotApiClient(['numfiscal' => '123']))->stateWithShiftTimes();
+        $view = \App\Support\Presenters\PrroStatusPresenter::present($data, 'cashalot', '123', false);
+        self::assertSame(['29.12.2026 09:00:00', '29.12.2026 20:01:02'], array_values($view['times']));
+        Http::assertSentCount(2);
+    }
+
+    public function test_checkbox_uses_closed_shift_for_selected_register_only(): void
+    {
+        Http::fakeSequence()->push(['access_token' => 'demo'])
+            ->push(['id' => 'reg', 'fiscal_number' => '123', 'is_test' => true, 'has_shift' => false])
+            ->push(['full_name' => 'Demo'])->push(['online' => true])->push([], 204)
+            ->push(['results' => [
+                ['cash_register' => ['id' => 'other'], 'status' => 'CLOSED', 'closed_at' => 'wrong'],
+                ['cash_register' => ['id' => 'reg'], 'status' => 'CLOSED', 'closed_at' => '2026-12-29T18:01:02Z'],
+            ]]);
+        $data = (new \App\Services\CheckboxApiClient($this->register))->command('TransactionsRegistrarState');
+        self::assertSame('2026-12-29T18:01:02Z', $data['closed_at']);
+    }
+
+    public function test_shift_history_only_saves_confirmed_events_for_this_register(): void
+    {
+        $opened = ['status' => 'OPENED', 'shift_id' => 'abc', 'opened_at' => '2026-12-29T09:00:00Z'];
+        CashalotCommandLog::recordShiftState($this->register, 'CloseShift', $opened);
+        CashalotCommandLog::recordShiftState($this->register, 'TransactionsRegistrarState', $opened);
+        CashalotCommandLog::recordShiftState($this->register, 'OpenShift', ['ErrorCode' => 'EXCEPTION'] + $opened);
+        self::assertNull(CashalotCommandLog::lastShiftState($this->register));
+        CashalotCommandLog::recordShiftState($this->register, 'OpenShift', $opened + ['Password' => 'hidden']);
+        $event = CashalotCommandLog::lastShiftState($this->register);
+        self::assertSame('ShiftOpened', $event->command);
+        self::assertArrayNotHasKey('Password', $event->response_payload);
+        CashalotCommandLog::recordShiftState($this->register, 'CloseShift',
+            ['status' => 'CLOSED', 'closed_at' => '2026-12-29T15:00:00Z'] + $opened);
+        self::assertSame('ShiftClosed', CashalotCommandLog::lastShiftState($this->register)->command);
+        $this->register->prro_number = 'other';
+        self::assertNull(CashalotCommandLog::lastShiftState($this->register));
+    }
+
+    public function test_cashalot_cleanup_requires_verified_closed_state_for_history(): void
+    {
+        $this->register->provider = 'cashalot';
+        CashalotCommandLog::recordShiftState($this->register, 'Cleanup', ['ErrorCode' => 'InconsistentRegistrarState', 'ShiftState' => 0]);
+        self::assertNull(CashalotCommandLog::lastShiftState($this->register));
+        CashalotCommandLog::recordShiftState($this->register, 'Cleanup', ['ErrorCode' => 'Ok', 'ShiftState' => 0, 'ShiftId' => 123]);
+        self::assertSame('ShiftClosed', CashalotCommandLog::lastShiftState($this->register)->command);
+    }
 }

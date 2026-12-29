@@ -184,11 +184,28 @@ final class CheckboxApiClient
             $signature = $this->request('cashier/check-signature');
             $shift = $this->shift();
 
+            $status = $shift['status'] ?? (! empty($info['has_shift']) ? 'OTHER_SHIFT' : 'CLOSED');
+            if ($status === 'CLOSED' && empty($shift['closed_at'])) {
+                try {
+                    $history = $this->request('shifts?desc=true&limit=25');
+                    foreach ($history['results'] ?? [] as $row) {
+                        if (($row['cash_register']['id'] ?? null) === $info['id']) {
+                            if (($row['status'] ?? '') === 'CLOSED' && (empty($shift['id']) || $shift['id'] === $row['id'])) {
+                                $shift = $row;
+                            }
+                            break;
+                        }
+                    }
+                } catch (\Throwable) {
+                    // Keep the confirmed status if the history endpoint is unavailable.
+                }
+            }
+
             return ['cashier' => $cashier['full_name'], 'signature' => $signature['type'] ?? null,
                 'online' => $signature['online'] ?? false,
                 'shift_open_possibility' => $signature['shift_open_possibility'] ?? null,
                 'has_shift' => $info['has_shift'] ?? null,
-                'status' => $shift['status'] ?? (! empty($info['has_shift']) ? 'OTHER_SHIFT' : 'CLOSED')];
+                'status' => $status, 'shift_id' => $shift['id'] ?? null, 'opened_at' => $shift['opened_at'] ?? null, 'closed_at' => $shift['closed_at'] ?? null];
         }
         if ($action === 'OpenShift') {
             $result = $this->ensureOpen();

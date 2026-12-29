@@ -134,6 +134,38 @@ class CashalotApiClient
         ]);
     }
 
+    public function stateWithShiftTimes(): array
+    {
+        $state = $this->transactionsRegistrarState();
+        if (strtolower($state['ErrorCode'] ?? '') !== 'ok' || empty($state['ShiftId'])) {
+            return $state;
+        }
+
+        try {
+            $now = now('Europe/Kyiv');
+            $history = $this->send([
+                'Command' => 'Shifts', 'UID' => (string) Str::uuid(),
+                'NumFiscal' => $this->prroConfig()['numfiscal'],
+                'From' => $now->copy()->subDays(30)->toIso8601String(), 'To' => $now->toIso8601String(),
+            ]);
+            if (strtolower($history['ErrorCode'] ?? '') === 'ok') {
+                foreach ($history['Shifts'] ?? [] as $row) {
+                    if ((string) ($row['ShiftId'] ?? '') !== (string) $state['ShiftId']
+                        || (! empty($state['OpenShiftFiscalNum']) && (string) ($row['OpenShiftFiscalNum'] ?? '') !== (string) $state['OpenShiftFiscalNum'])) {
+                        continue;
+                    }
+                    $state['opened_at'] = $row['Opened'] ?? null;
+                    $state['closed_at'] = $row['Closed'] ?? null;
+                    break;
+                }
+            }
+        } catch (\Throwable) {
+            // History errors are logged by send(). Keep the confirmed state.
+        }
+
+        return $state;
+    }
+
     public function xReport(): array
     {
         return $this->exclusive(function () {

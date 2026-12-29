@@ -76,10 +76,13 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
     {
         $prro = Prro::query()
             ->where('is_active', true)
-            ->where('use_for_liqpay', true)
+            ->orderByDesc('use_for_liqpay')
             ->latest('id')
             ->first();
 
+        if ($prro) {
+            $this->registerStatus = $this->savedStatus($prro);
+        }
         $this->prro_number = $prro?->prro_number;
         $this->organization_name = $prro?->organization_name;
 
@@ -107,12 +110,13 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                                 $this->last_response = [];
                                 $this->data['last_response_json'] = $this->last_response_json = '';
                                 $this->last_action = null;
+                                $this->refreshRegisterStatus();
                             }),
                     ]),
 
                 Forms\Components\View::make('filament.pages.prro-status')
                     ->visible(fn () => ! empty($this->registerStatus))
-                    ->viewData(fn () => ['status' => $this->registerStatus, 'json' => $this->last_response_json]),
+                    ->viewData(fn () => ['status' => $this->registerStatus, 'json' => $this->registerStatus['json'] ?? '']),
 
                 Forms\Components\Section::make('Керування Cashalot')->visible(fn () => $this->cashalotSelected())
                     ->columns(3)
@@ -144,7 +148,7 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     ]),
 
                 Forms\Components\Section::make('Остання відповідь')
-                    ->visible(fn () => $this->last_action !== null && ! $this->registerStatus)
+                    ->visible(fn () => $this->last_action !== null && $this->last_action !== 'TransactionsRegistrarState')
                     ->schema([
                         Forms\Components\Placeholder::make('last_action')
                             ->label('Операція')
@@ -165,7 +169,7 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                 ->label('Стан ПРРО')
                 ->icon('heroicon-o-signal')
                 ->action(function (): void {
-                    $this->call('TransactionsRegistrarState', fn (CashalotApiClient $api) => $api->transactionsRegistrarState());
+                    $this->refreshRegisterStatus();
                 }),
 
             Action::make('openShift')
@@ -332,16 +336,46 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
         return Prro::whereKey($this->data['prro_id'] ?? null)->where('provider', 'cashalot')->exists();
     }
 
-    private function call(string $action, callable $runner): void
+    private function savedStatus(Prro $register): array
+    {
+        $saved = CashalotCommandLog::lastShiftState($register);
+        if (! $saved || ($saved->request_payload['test'] ?? null) !== (bool) $register->is_test) {
+            return [];
+        }
+        $data = $saved->response_payload;
+        $view = \App\Support\Presenters\PrroStatusPresenter::present(
+            $data, $register->provider, $register->prro_number, (bool) $register->is_test
+        );
+
+        return [
+            'title' => $saved->command === 'ShiftOpened' ? 'Остання дія: відкриття зміни' : 'Остання дія: закриття зміни',
+            'hint' => 'Збережені дані. Поточний стан каси ще не підтверджено.',
+            'color' => 'warning', 'rows' => [], 'details' => [], 'warnings' => [],
+            'time' => $saved->created_at->timezone('Europe/Kyiv')->format('d.m.Y H:i:s'),
+            'json' => json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE),
+        ] + $view;
+    }
+
+    public function refreshRegisterStatus(): void
+    {
+        $this->registerStatus = [];
+        if (! empty($this->data['prro_id'])) {
+            $this->call('TransactionsRegistrarState', fn (CashalotApiClient $api) => $api->stateWithShiftTimes());
+        }
+    }
+
+    private function call(string $action, callable $runner, ?string $event = null): void
     {
         abort_unless(static::canAccess(), 403);
-        $state = $this->form->getState();
+        $isStatus = $action === 'TransactionsRegistrarState';
+        $state = $isStatus ? $this->data : $this->form->getState();
         $register = Prro::where('is_active', true)->findOrFail($state['prro_id']);
         if (in_array($action, ['Cleanup', 'DocumentInfoByLocalNum'], true)) {
             abort_unless($register->provider === 'cashalot', 403);
         }
-        $this->registerStatus = [];
-        $this->last_action = $action;
+        if (! $isStatus) {
+            $this->last_action = $action;
+        }
         $this->prro_number = $register->prro_number;
         $this->organization_name = $register->organization_name;
         try {
@@ -356,21 +390,33 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
             $response = ['ErrorCode' => 'EXCEPTION', 'ErrorMessage' => get_class($e) === \RuntimeException::class
                 ? $e->getMessage() : 'Перевірте журнал команд та стан каси.'];
         }
-        $this->last_response = CashalotCommandLog::sanitize($response);
-        $this->data['last_response_json'] = $this->last_response_json = json_encode($this->last_response,
-            JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if ($action === 'TransactionsRegistrarState') {
+        $response = CashalotCommandLog::sanitize($response);
+        $json = json_encode($response, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($isStatus) {
             $this->registerStatus = \App\Support\Presenters\PrroStatusPresenter::present(
-                $this->last_response, $register->provider, $register->prro_number, (bool) $register->is_test
-            );
-            $this->registerStatus['time'] = now('Europe/Kyiv')->format('d.m.Y H:i:s');
-            Notification::make()->title($this->registerStatus['title'])
-                ->color($this->registerStatus['color'])->send();
+                $response, $register->provider, $register->prro_number, (bool) $register->is_test
+            ) + ['time' => now('Europe/Kyiv')->format('d.m.Y H:i:s'), 'json' => $json];
+            if ($event !== null) {
+                CashalotCommandLog::recordShiftState($register, $event, $response);
+            }
+            if (empty($this->registerStatus['times'])) {
+                $this->registerStatus['previous'] = $this->savedStatus($register);
+            }
 
             return;
         }
+        $this->last_response = $response;
+        $this->data['last_response_json'] = $this->last_response_json = $json;
         $failed = strtolower($response['ErrorCode'] ?? 'ok') !== 'ok'
             || in_array($response['status'] ?? '', ['ERROR', 'CANCELLED'], true);
+        if (in_array($action, ['OpenShift', 'CloseShift', 'RegisterZRep', 'Cleanup'], true)) {
+            $confirmed = $register->provider === 'checkbox'
+                ? ($response['status'] ?? '') === ($action === 'OpenShift' ? 'OPENED' : 'CLOSED')
+                : strtolower($response['ErrorCode'] ?? '') === 'ok';
+            $event = $confirmed && ($action === 'OpenShift' || $action === 'CloseShift'
+                || ($action === 'Cleanup' && ! empty($response['WasOpen']))) ? $action : null;
+            $this->call('TransactionsRegistrarState', fn (CashalotApiClient $api) => $api->stateWithShiftTimes(), $event);
+        }
         Notification::make()->title($failed ? 'Помилка ПРРО' : 'Відповідь ПРРО')
             ->body($response['ErrorMessage'] ?? $response['status'] ?? $action)
             ->color($failed ? 'danger' : 'success')->send();
