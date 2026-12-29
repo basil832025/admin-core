@@ -280,12 +280,27 @@ class ProductCardPresenter
             'category_url'    => $category_url,
         ];
 
+
         if (! $this->lightweight) {
             $result['ingredients_text'] = $ingredientsText;
-            $result['seo_title'] = $pickTr($p, 'seo_title');
-            $result['seo_description'] = $pickTr($p, 'seo_description');
-            $result['seo_keywords'] = $pickTr($p, 'seo_keywords');
+
+            // SEO: беремо лише переклад поточної мови,
+            // без автоматичної підстановки української.
+            $seoTranslation = function (string $field) use ($p): string {
+                if (method_exists($p, 'getTranslations')) {
+                    $translations = $p->getTranslations($field);
+
+                    return trim((string) ($translations[$this->locale] ?? ''));
+                }
+
+                return trim((string) ($p->{$field} ?? ''));
+            };
+
+            $result['seo_title'] = $seoTranslation('seo_title');
+            $result['seo_description'] = $seoTranslation('seo_description');
+            $result['seo_keywords'] = $seoTranslation('seo_keywords');
         }
+
 
         return $result;
     }
