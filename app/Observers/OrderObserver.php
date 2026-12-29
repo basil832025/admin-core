@@ -5,11 +5,22 @@ namespace App\Observers;
 use App\Enums\OrderStatus;
 use App\Models\Kitchen\KitchenTicket;
 use App\Models\Shop\Order;
+use App\Services\TelegramOrders;
 use App\Services\PrintNode\KitchenDuplicatePrintService;
 use Illuminate\Support\Facades\Log;
 
 class OrderObserver
 {
+    public function created(Order $order): void
+    {
+        app(TelegramOrders::class)->schedule($order, true);
+    }
+
+    public function updated(Order $order): void
+    {
+        app(TelegramOrders::class)->schedule($order, false);
+    }
+
     public function updating(Order $order): void
     {
         if (! $order->isDirty('courier_comment')) {
