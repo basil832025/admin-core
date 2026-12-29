@@ -5,7 +5,7 @@ root=/var/www/sevia_com_ua_usr/data/www/sevia.com.ua
 cd -- "$(dirname -- "$0")"
 [[ "$(pwd -P)" == "$root" && "$(id -un)" == sevia_com_ua_usr ]] || die "Wrong directory or site owner"
 mode=${1:-auto}
-[[ $# -le 1 && ( "$mode" == auto || "$mode" == code || "$mode" == deploy ) ]] || die "Usage: ./deploy.sh"
+[[ $# -le 1 && ( "$mode" == auto || "$mode" == code || "$mode" == deploy ) ]] || die "Usage: ./deploy-sevia.sh [auto|code|deploy]"
 front=packages/frontend-sevia
 sync_repo() {
     local dir=$1 url=$2 branch=$3
@@ -29,7 +29,7 @@ sync_repo . https://github.com/basil832025/admin-core.git main
 sync_repo "$front" https://github.com/basil832025/frontend-sevia.git master
 [[ -s "$front/public/build/frontend-sevia/manifest.json" ]] || die "Missing frontend build"
 if [[ "$mode" == code || ( "$mode" == auto && ! -s .env ) ]]; then
-    echo "Code ready. Configure production .env and storage, then run ./deploy.sh again."
+    echo "Code only: assets and caches NOT updated. After configuring .env and storage, run bash deploy-sevia.sh deploy."
     exit 0
 fi
 [[ -s .env && ! -L .env ]] || die "Create a separate production .env"
@@ -59,10 +59,38 @@ fi
 echo "Clearing Laravel caches (preserving shared application data)..."
 php artisan optimize:clear --except=cache
 composer dump-autoload --no-dev --optimize --no-interaction
+echo "Clearing Filament components and cached permissions..."
+php artisan filament:clear-cached-components
+php artisan permission:cache-reset
 mkdir -p public/build/frontend-sevia public/vendor/frontend-sevia
 cp -a "$front/public/build/frontend-sevia/." public/build/frontend-sevia/
 cp -a "$front/public/." public/vendor/frontend-sevia/
 echo "Rebuilding configuration and Blade views..."
 php artisan config:cache
 php artisan view:cache
+echo "Checking effective configuration and Telegram page registration..."
+php <<'PHP'
+<?php
+require 'vendor/autoload.php';
+$app = require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+if (! $app->configurationIsCached() || config('project.name') !== 'duxi' || ! is_bool(config('telegram.enabled'))) {
+    exitWithError('Check cached APP_PROJECT and TELEGRAM_ENABLED (true or false).');
+}
+if (config('telegram.enabled')) {
+    $route = app('router')->getRoutes()->getByName('filament.admin.pages.telegram-settings');
+    if (! $route || ! view()->exists('filament.pages.telegram-settings')) {
+        exitWithError('Telegram route or view missing. Check admin-core and Filament registration.');
+    }
+    echo "Telegram: enabled, /{$route->uri()} registered. Menu requires General Settings access.\n";
+} else {
+    echo "Telegram: disabled by TELEGRAM_ENABLED.\n";
+}
+
+function exitWithError(string $message): never
+{
+    file_put_contents('php://stderr', $message.PHP_EOL);
+    exit(1);
+}
+PHP
 echo "Deployment completed"
