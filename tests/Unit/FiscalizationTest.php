@@ -6,6 +6,7 @@ use App\Models\Shop\CashalotCommandLog;
 use App\Models\Shop\CashalotLog;
 use App\Models\Shop\Order;
 use App\Models\Shop\Prro;
+use App\Services\CashalotApiClient;
 use App\Services\FiscalizationService;
 use Illuminate\Config\Repository;
 use Illuminate\Database\Eloquent\Collection;
@@ -133,10 +134,11 @@ final class FiscalizationTest extends TestCase
     {
         $this->register->update(['provider' => 'cashalot', 'protected_key' => 'hidden-value',
             'protected_password' => 'hidden-password', 'certificate_base64' => 'hidden-certificate']);
-        Http::fake(['cashalot.test/*' => Http::response(['ErrorCode' => 'OK', 'NumFiscal' => 'C123'])]);
+        Http::fakeSequence()->push(['ErrorCode' => 'Ok', 'ShiftState' => 1, 'NextLocalNum' => 15])
+            ->push(['ErrorCode' => 'OK', 'NumFiscal' => 'C123']);
         $log = (new FiscalizationService)->fiscalizePaidOrder($this->order);
         self::assertSame('success', $log->status, json_encode($log));
-        Http::assertSent(fn ($request) => $request['PrivateKey'] === 'hidden-value' && $request['Check']['CHECKHEAD']['TESTING']);
+        Http::assertSent(fn ($request) => $request['Command'] === 'RegisterCheck' && $request['PrivateKey'] === 'hidden-value' && $request['Check']['CHECKHEAD']['TESTING']);
         self::assertStringNotContainsString('hidden-', json_encode(DB::table('bs_cashalot_command_logs')->get()));
     }
 
@@ -237,7 +239,8 @@ final class FiscalizationTest extends TestCase
         config(['cashalot.send_to_consumer' => true]);
         $this->register->update(['provider' => 'cashalot', 'protected_key' => 'demo-key',
             'protected_password' => 'demo-password', 'certificate_base64' => 'cert']);
-        Http::fake(['cashalot.test/*' => Http::response(['ErrorCode' => 'OK', 'NumFiscal' => 'SALE'])]);
+        Http::fakeSequence()->push(['ErrorCode' => 'Ok', 'ShiftState' => 1, 'NextLocalNum' => 15])
+            ->push(['ErrorCode' => 'OK', 'NumFiscal' => 'SALE']);
         CashalotLog::updating(function ($log) {
             if ($log->consumer_status === 'skipped') {
                 throw new \RuntimeException('Simulated delivery failure');
@@ -248,7 +251,7 @@ final class FiscalizationTest extends TestCase
         self::assertSame('success', $log->fresh()->status);
         self::assertSame('failed', $log->fresh()->consumer_status);
         self::assertSame($log->id, $service->fiscalizePaidOrder($this->order)->id);
-        Http::assertSentCount(1);
+        Http::assertSentCount(2);
     }
 
     public function test_editing_legacy_cashalot_preserves_credentials_without_uploaded_files(): void
@@ -321,5 +324,75 @@ final class FiscalizationTest extends TestCase
         self::assertStringNotContainsString('hidden', $log->fresh()->toJson().CashalotCommandLog::all()->toJson());
         Http::assertSent(fn ($r) => $r->method() === 'GET' && str_ends_with($r->url(), 'transactions/'.$id));
         Http::assertNotSent(fn ($r) => str_contains($r->url(), 'receipts/sell'));
+    }
+
+    public function test_cashalot_diagnoses_gap_without_resubmitting_sale(): void
+    {
+        $this->register->update(['provider' => 'cashalot', 'protected_key' => 'demo-key',
+            'protected_password' => 'demo-password', 'certificate_base64' => 'cert']);
+        $state = ['ErrorCode' => 'Ok', 'ShiftState' => 1, 'NextLocalNum' => 1589, 'OfflineSeed' => 'private-seed'];
+        $sequence = Http::fakeSequence()->push($state)
+            ->push(['ErrorCode' => 'CheckLocalNumberInvalid', 'NumFiscal' => 'unexpected',
+                'ErrorMessage' => 'Некоректний локальний номер документа 1589. Номер документа повинен дорівнювати 1592'])
+            ->push($state);
+        foreach ([1589, 1590, 1591] as $n) {
+            $sequence->push(['ErrorCode' => 'Ok', 'DocClass' => 'Check', 'NumFiscal' => "F$n"]);
+        }
+        $service = new FiscalizationService;
+        $log = $service->fiscalizePaidOrder($this->order);
+        self::assertSame('unknown', $log->status);
+        self::assertStringContainsString('F1591', $log->error_message);
+        $service->process($log, true);
+        self::assertSame($log->id, $service->fiscalizePaidOrder($this->order)->id);
+        Http::assertSentCount(6);
+        self::assertSame([1589, 1590, 1591], CashalotCommandLog::where('command', 'DocumentInfoByLocalNum')
+            ->orderBy('id')->get()->map(fn ($row) => $row->request_payload['NumLocal'])->all());
+        self::assertStringNotContainsString('private-seed', json_encode(DB::table('bs_cashalot_command_logs')->get()));
+    }
+
+    public function test_cleanup_requires_explicit_safe_state_and_rechecks_afterwards(): void
+    {
+        $closed = ['ErrorCode' => 'Ok', 'ShiftState' => 0, 'NextLocalNum' => 1589];
+        $safe = $closed + ['OfflineDocumentsPresent' => false];
+        Http::fakeSequence()->push(['ShiftState' => 1] + $safe)->push($closed)
+            ->push(['OfflineDocumentsPresent' => true] + $closed)->push($safe)
+            ->push(['ErrorCode' => 'Ok'])->push(['NextLocalNum' => 1592] + $safe);
+        $api = new CashalotApiClient(['numfiscal' => '123']);
+        for ($i = 0; $i < 3; $i++) {
+            try {
+                $api->synchronize();
+                self::fail('Unsafe Cleanup');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('заблоковано', $e->getMessage());
+            }
+        }
+        self::assertSame(1592, $api->synchronize()['NextLocalNum']);
+        self::assertSame(1, CashalotCommandLog::where('command', 'Cleanup')->count());
+        Http::assertSent(fn ($r) => $r['Command'] === 'Cleanup' && $r['Remove'] === false);
+    }
+
+    public function test_cashalot_blocks_concurrent_commands_and_incomplete_precheck(): void
+    {
+        $api = new CashalotApiClient(['numfiscal' => '123']);
+        $lock = \Illuminate\Support\Facades\Cache::lock('cashalot:'.config('project.name').':123', 60);
+        self::assertTrue($lock->get());
+        Http::fakeSequence()->push(['ErrorCode' => 'Ok']);
+        try {
+            $api->openShift();
+            self::fail('Concurrent shift operation');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('зайнята', $e->getMessage());
+        } finally {
+            $lock->release();
+        }
+        Http::assertNothingSent();
+        try {
+            $api->registerCheck([]);
+            self::fail('Missing state');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('стан ПРРО', $e->getMessage());
+        }
+        Http::assertSentCount(1);
+        Http::assertNotSent(fn ($r) => $r['Command'] === 'RegisterCheck');
     }
 }

@@ -78,7 +78,6 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
             'prro_id' => $prro?->id,
             'zrep_auto' => true,
             'visualization' => false,
-            'cleanup_remove' => false,
             'service_deposit_sum' => null,
             'service_issue_sum' => null,
             'last_response_json' => '',
@@ -111,10 +110,6 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                             ->label('Visualization (Base64)')
                             ->default(false)
                             ->helperText('Відповідь може бути дуже великою.'),
-                        Forms\Components\Toggle::make('cleanup_remove')
-                            ->label('Cleanup: Remove=true')
-                            ->default(false)
-                            ->helperText('Не рекомендується без потреби.'),
                     ]),
 
                 Forms\Components\Section::make('Службові операції')
@@ -187,16 +182,25 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     $this->call('RegisterZRep', fn (CashalotApiClient $api) => $api->registerZRep(null, $vis));
                 }),
 
+            Action::make('documentInfo')->visible(fn () => $this->cashalotSelected())
+                ->label('Документ за номером')
+                ->form([
+                    Forms\Components\TextInput::make('number')->label('Локальний номер')
+                        ->required()->integer()->minValue(1)->maxValue(9999999999),
+                ])
+                ->action(function (array $data): void {
+                    $this->call('DocumentInfoByLocalNum', fn (CashalotApiClient $api) => $api->documentInfoByLocalNum((int) $data['number']));
+                }),
+
             Action::make('cleanup')->visible(fn () => $this->cashalotSelected())
-                ->label('Cleanup')
+                ->label('Синхронізувати ПРРО')
                 ->icon('heroicon-o-wrench-screwdriver')
                 ->color('danger')
                 ->requiresConfirmation()
+                ->modalHeading(fn () => 'Синхронізувати ПРРО '.Prro::find($this->data['prro_id'] ?? null)?->prro_number.'?')
+                ->modalDescription('Cleanup видалить усі локальні дані каси та оновить стан з фіскального сервера. Припиніть роботу на інших пристроях. Перевірте чеки. Дія доступна лише за закритої зміни без невідправлених офлайн-документів.')
                 ->action(function (): void {
-                    $state = $this->form->getState();
-                    $remove = (bool) Arr::get($state, 'cleanup_remove', false);
-                    $vis = (bool) Arr::get($state, 'visualization', false);
-                    $this->call('Cleanup', fn (CashalotApiClient $api) => $api->cleanup($remove, $vis));
+                    $this->call('Cleanup', fn (CashalotApiClient $api) => $api->synchronize());
                 }),
 
             Action::make('serviceDeposit')->requiresConfirmation()
@@ -261,6 +265,9 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
         abort_unless(static::canAccess(), 403);
         $state = $this->form->getState();
         $register = Prro::where('is_active', true)->findOrFail($state['prro_id']);
+        if (in_array($action, ['Cleanup', 'DocumentInfoByLocalNum'], true)) {
+            abort_unless($register->provider === 'cashalot', 403);
+        }
         $this->last_action = $action;
         $this->prro_number = $register->prro_number;
         $this->organization_name = $register->organization_name;

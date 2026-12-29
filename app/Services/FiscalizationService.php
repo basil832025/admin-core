@@ -192,15 +192,24 @@ final class FiscalizationService extends CashalotFiscalService
                     }
                     $this->api = new CashalotApiClient($config);
                     $this->credentials = $config;
-                    if (! $this->claim($log)) {
+                    $result = $this->api->registerCheck($log->request_payload, ['uid' => $log->external_id],
+                        function () use ($log, &$sent) {
+                            $existing = CashalotLog::where('shop_order_id', $log->shop_order_id)
+                                ->where('status', 'success');
+                            if (($log->operation === 'return' ? $existing->returns() : $existing->sales())->exists()) {
+                                throw new LogicException('Для цієї операції вже є успішний чек. Перевірте журнал ПРРО.');
+                            }
+                            $sent = $this->claim($log);
+
+                            return $sent;
+                        });
+                    if ($result === null) {
                         return;
                     }
-                    $sent = true;
-                    $result = $this->api->registerCheck($log->request_payload, ['uid' => $log->external_id]);
                     $code = (string) ($result['ErrorCode'] ?? '');
-                    $number = $result['NumFiscal'] ?? null;
+                    $number = in_array(strtolower($code), ['', 'ok'], true) ? ($result['NumFiscal'] ?? null) : null;
                     $url = $result['Url'] ?? null;
-                    $status = $number || strtolower($code) === 'ok' ? 'success' : 'unknown';
+                    $status = $number ? 'success' : 'unknown';
                 }
                 $log->update([
                     'status' => $status, 'num_fiscal' => $number,

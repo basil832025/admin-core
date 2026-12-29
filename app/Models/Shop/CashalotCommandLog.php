@@ -30,7 +30,7 @@ class CashalotCommandLog extends Model
     public static function sanitize(array $data): array
     {
         foreach ($data as $key => $value) {
-            if (preg_match('/password|key|certificate|pin|token|authorization|secret/i', (string) $key)) {
+            if (preg_match('/password|key|certificate|pin|token|authorization|secret|OfflineSeed/i', (string) $key)) {
                 unset($data[$key]);
             } elseif (is_array($value)) {
                 $data[$key] = self::sanitize($value);
