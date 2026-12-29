@@ -47,6 +47,9 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
 
     public ?string $organization_name = null;
 
+    #[\Livewire\Attributes\Locked]
+    public array $registerStatus = [];
+
     public array $last_response = [];
 
     public ?string $last_action = null;
@@ -100,11 +103,16 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                         Forms\Components\Select::make('prro_id')->label('Каса')->required()->live()
                             ->options(fn () => Prro::options())
                             ->afterStateUpdated(function ($state): void {
+                                $this->registerStatus = [];
                                 $this->last_response = [];
                                 $this->data['last_response_json'] = $this->last_response_json = '';
                                 $this->last_action = null;
                             }),
                     ]),
+
+                Forms\Components\View::make('filament.pages.prro-status')
+                    ->visible(fn () => ! empty($this->registerStatus))
+                    ->viewData(fn () => ['status' => $this->registerStatus, 'json' => $this->last_response_json]),
 
                 Forms\Components\Section::make('Керування Cashalot')->visible(fn () => $this->cashalotSelected())
                     ->columns(3)
@@ -136,6 +144,7 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     ]),
 
                 Forms\Components\Section::make('Остання відповідь')
+                    ->visible(fn () => $this->last_action !== null && ! $this->registerStatus)
                     ->schema([
                         Forms\Components\Placeholder::make('last_action')
                             ->label('Операція')
@@ -331,6 +340,7 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
         if (in_array($action, ['Cleanup', 'DocumentInfoByLocalNum'], true)) {
             abort_unless($register->provider === 'cashalot', 403);
         }
+        $this->registerStatus = [];
         $this->last_action = $action;
         $this->prro_number = $register->prro_number;
         $this->organization_name = $register->organization_name;
@@ -349,6 +359,16 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
         $this->last_response = CashalotCommandLog::sanitize($response);
         $this->data['last_response_json'] = $this->last_response_json = json_encode($this->last_response,
             JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($action === 'TransactionsRegistrarState') {
+            $this->registerStatus = \App\Support\Presenters\PrroStatusPresenter::present(
+                $this->last_response, $register->provider, $register->prro_number, (bool) $register->is_test
+            );
+            $this->registerStatus['time'] = now('Europe/Kyiv')->format('d.m.Y H:i:s');
+            Notification::make()->title($this->registerStatus['title'])
+                ->color($this->registerStatus['color'])->send();
+
+            return;
+        }
         $failed = strtolower($response['ErrorCode'] ?? 'ok') !== 'ok'
             || in_array($response['status'] ?? '', ['ERROR', 'CANCELLED'], true);
         Notification::make()->title($failed ? 'Помилка ПРРО' : 'Відповідь ПРРО')
