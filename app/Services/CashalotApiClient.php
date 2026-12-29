@@ -54,7 +54,7 @@ class CashalotApiClient
     private function exclusive(callable $action): mixed
     {
         $key = 'cashalot:'.config('project.name').':'.$this->prroConfig()['numfiscal'];
-        $lock = Cache::lock($key, 60 + 6 * max(1, (int) config('cashalot.timeout', 20)));
+        $lock = Cache::lock($key, 60 + 12 * max(1, (int) config('cashalot.timeout', 20)));
         if (! $lock->get()) {
             throw new \RuntimeException('Каса зайнята. Дочекайтеся завершення попередньої операції.');
         }
@@ -67,7 +67,14 @@ class CashalotApiClient
 
     private function checkedState(): array
     {
-        $state = $this->transactionsRegistrarState();
+        return $this->validateState($this->transactionsRegistrarState());
+    }
+
+    private function validateState(array $state): array
+    {
+        if (($state['ErrorCode'] ?? '') === 'InconsistentRegistrarState') {
+            throw new \RuntimeException('Розбіжність стану каси. '.($state['ErrorMessage'] ?? '').' Перевірте документи у керуванні змінами.');
+        }
         if (strtolower($state['ErrorCode'] ?? '') !== 'ok'
             || ! in_array($state['ShiftState'] ?? null, [0, 1, '0', '1'], true)
             || ! filter_var($state['NextLocalNum'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])
@@ -174,13 +181,100 @@ class CashalotApiClient
         return $this->exclusive(fn () => $this->send($payload));
     }
 
-    public function synchronize(): array
+    private function assertNoOfflineDocuments(array $state): void
     {
-        return $this->exclusive(function () {
-            $state = $this->checkedState();
-            if ((int) $state['ShiftState'] !== 0 || ($state['OfflineDocumentsPresent'] ?? null) !== false
-                || ! empty($state['Offline']) || ! empty($state['OfflineDocumentsAutoRegState'])) {
-                throw new \RuntimeException('Синхронізацію заблоковано. Потрібна закрита зміна та підтверджена порожня черга офлайн-документів.');
+        if (($state['OfflineDocumentsPresent'] ?? null) !== false || ! empty($state['Offline'])
+            || ! empty($state['OfflineDocumentsAutoRegState']) || ! empty($state['Closed'])) {
+            throw new \RuntimeException('Синхронізацію заблоковано. Не підтверджено порожню чергу офлайн-документів.');
+        }
+    }
+
+    private function mismatchRange(array $state): array
+    {
+        // The numeric state fields are placeholders on InconsistentRegistrarState.
+        $this->assertNoOfflineDocuments($state);
+        if (($state['ErrorCode'] ?? '') !== 'InconsistentRegistrarState'
+            || ! preg_match('/^NextLocalNum\s*-\s*локальний\s+([1-9]\d{0,9}),\s*на сервері:\s*([1-9]\d{0,9})\s*\+\s*кількість офлайн документів:\s*0\s*$/iu',
+                trim($state['ErrorMessage'] ?? ''), $m)
+            || $m[2] <= $m[1] || $m[2] - $m[1] > 6) {
+            throw new \RuntimeException('Не підтверджено діапазон 1–6 документів із нульовою офлайн-чергою. Зверніться до підтримки Cashalot.');
+        }
+
+        return [(int) $m[1], (int) $m[2]];
+    }
+
+    private function verifyGap(array $state, string $confirmedFiscal, bool $allowClose): array
+    {
+        [$local, $server] = $this->mismatchRange($state);
+        $documents = [];
+        for ($n = $local; $n < $server; $n++) {
+            $doc = $this->documentInfoByLocalNum($n);
+            // A Z-report can also carry the default CheckDocType SaleGoods.
+            $type = match ($doc['DocClass'] ?? '') {
+                'ZRep' => 'ZRep',
+                'Check' => $doc['CheckDocType'] ?? '',
+                default => '',
+            };
+            if (strtolower($doc['ErrorCode'] ?? '') !== 'ok' || empty($doc['NumFiscal'])
+                || ($doc['Revoked'] ?? null) !== false || ($doc['Storned'] ?? null) !== false
+                || ! in_array($type, ['ZRep', 'OpenShift', 'CloseShift'], true)) {
+                throw new \RuntimeException("Документ №$n потребує ручної звірки. Дозволені лише Z-звіти, відкриття та закриття зміни.");
+            }
+            $documents[$n] = ['Type' => $type, 'Fiscal' => (string) $doc['NumFiscal']];
+        }
+        $last = $documents[$server - 1];
+        if ($confirmedFiscal !== $last['Fiscal']) {
+            throw new \RuntimeException('Перевірте документ №'.($server - 1).' та введіть його фіскальний номер у формі синхронізації.');
+        }
+        $open = $last['Type'] === 'OpenShift';
+        if ($last['Type'] === 'ZRep' || ($open && ! $allowClose)) {
+            throw new \RuntimeException('Закриття зміни не підтверджено. Перевірте стан у Cashalot та дозвіл на автоматичне закриття.');
+        }
+
+        $now = now('Europe/Kyiv');
+        $history = $this->send([
+            'Command' => 'Shifts', 'UID' => (string) Str::uuid(),
+            'NumFiscal' => $this->prroConfig()['numfiscal'],
+            'From' => $now->copy()->subDays(7)->toIso8601String(), 'To' => $now->toIso8601String(),
+        ]);
+        $shifts = $history['Shifts'] ?? [];
+        if (strtolower($history['ErrorCode'] ?? '') !== 'ok' || ! is_array($shifts) || ! $shifts) {
+            throw new \RuntimeException('Не вдалося підтвердити історію змін за 7 днів.');
+        }
+        $matched = false;
+        foreach ($shifts as $shift) {
+            if (empty($shift['OpenShiftFiscalNum']) || ! array_key_exists('CloseShiftFiscalNum', $shift)
+                || ! array_key_exists('Closed', $shift) || empty($shift['Closed']) !== empty($shift['CloseShiftFiscalNum'])) {
+                throw new \RuntimeException('Неповні дані про зміни. Очищення скасовано.');
+            }
+            $active = empty($shift['CloseShiftFiscalNum']);
+            $same = (string) $shift[$open ? 'OpenShiftFiscalNum' : 'CloseShiftFiscalNum'] === $confirmedFiscal;
+            if (($active && ! $same) || ($same && ($active !== $open || $matched
+                || ($shift['Testing'] ?? null) !== (bool) ($this->prroConfig()['is_test'] ?? false)))) {
+                throw new \RuntimeException('Історія змін не відповідає підтвердженому документу.');
+            }
+            $matched = $matched || $same;
+        }
+        if (! $matched || $this->mismatchRange($this->transactionsRegistrarState()) !== [$local, $server]) {
+            throw new \RuntimeException('Стан каси змінився або документ не знайдено в історії змін. Повторіть перевірку.');
+        }
+
+        return ['Before' => $local, 'ServerNext' => $server, 'Documents' => $documents, 'WasOpen' => $open];
+    }
+
+    public function synchronize(string $confirmedFiscal = '', bool $allowClose = false): array
+    {
+        return $this->exclusive(function () use ($confirmedFiscal, $allowClose) {
+            $state = $this->transactionsRegistrarState();
+            if (($state['ErrorCode'] ?? '') === 'InconsistentRegistrarState') {
+                $audit = $this->verifyGap($state, $confirmedFiscal, $allowClose);
+            } else {
+                $this->validateState($state);
+                $this->assertNoOfflineDocuments($state);
+                if ((int) $state['ShiftState'] !== 0 || $confirmedFiscal !== '' || $allowClose) {
+                    throw new \RuntimeException('Синхронізацію заблоковано. Перевірте стан зміни та оновіть дані каси.');
+                }
+                $audit = ['Before' => $state['NextLocalNum']];
             }
             $result = $this->send([
                 'Command' => 'Cleanup',
@@ -194,11 +288,15 @@ class CashalotApiClient
             }
             try {
                 $after = $this->checkedState();
+                $this->assertNoOfflineDocuments($after);
+                if ((int) $after['ShiftState'] !== 0 || $after['NextLocalNum'] < ($audit['ServerNext'] ?? 1)) {
+                    throw new \RuntimeException('Стан не підтверджено.');
+                }
             } catch (\Throwable) {
                 throw new \RuntimeException('Cleanup виконано. Повторно перевірте стан ПРРО, не повторюйте очищення.');
             }
 
-            return ['ErrorCode' => 'Ok', 'Before' => $state['NextLocalNum'], 'NextLocalNum' => $after['NextLocalNum'],
+            return $audit + ['ErrorCode' => 'Ok', 'NextLocalNum' => $after['NextLocalNum'],
                 'ShiftState' => $after['ShiftState']];
         });
     }

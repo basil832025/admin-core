@@ -198,9 +198,21 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                 ->color('danger')
                 ->requiresConfirmation()
                 ->modalHeading(fn () => 'Синхронізувати ПРРО '.Prro::find($this->data['prro_id'] ?? null)?->prro_number.'?')
-                ->modalDescription('Cleanup видалить усі локальні дані каси та оновить стан з фіскального сервера. Припиніть роботу на інших пристроях. Перевірте чеки. Дія доступна лише за закритої зміни без невідправлених офлайн-документів.')
-                ->action(function (): void {
-                    $this->call('Cleanup', fn (CashalotApiClient $api) => $api->synchronize());
+                ->modalDescription('Cleanup видалить локальні дані каси. Зупиніть роботу на всіх пристроях та звірте чеки. За розбіжності номерів дозволені лише службові документи зміни без офлайн-черги.')
+                ->form([
+                    Forms\Components\TextInput::make('last_fiscal')
+                        ->label('Фіскальний номер останнього документа за розбіжності')
+                        ->helperText('Відніміть 1 від номера на сервері. Через «Документ за номером» знайдіть цей документ і введіть його NumFiscal. Якщо розбіжності немає, залиште поле порожнім.')
+                        ->maxLength(64),
+                    Forms\Components\Checkbox::make('allow_close')
+                        ->label('Підтверджую автоматичне закриття відкритої зміни та можливе формування Z-звіту')
+                        ->default(false),
+                ])
+                ->modalSubmitActionLabel('Виконати Cleanup')
+                ->action(function (array $data): void {
+                    $this->call('Cleanup', fn (CashalotApiClient $api) => $api->synchronize(
+                        trim((string) ($data['last_fiscal'] ?? '')), ($data['allow_close'] ?? false) === true
+                    ));
                 }),
 
             Action::make('serviceDeposit')->requiresConfirmation()

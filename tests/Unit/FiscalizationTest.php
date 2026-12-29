@@ -395,4 +395,69 @@ final class FiscalizationTest extends TestCase
         Http::assertSentCount(1);
         Http::assertNotSent(fn ($r) => $r['Command'] === 'RegisterCheck');
     }
+
+    private function mismatchResponses(): array
+    {
+        $state = ['ErrorCode' => 'InconsistentRegistrarState', 'ShiftState' => 0, 'NextLocalNum' => 0,
+            'OfflineDocumentsPresent' => false,
+            'ErrorMessage' => 'NextLocalNum - локальний 1589, на сервері: 1592 + кількість офлайн документів: 0'];
+        $doc = ['ErrorCode' => 'Ok', 'Revoked' => false, 'Storned' => false];
+
+        return [
+            $state,
+            $doc + ['NumFiscal' => '8547699807', 'DocClass' => 'ZRep', 'CheckDocType' => 'SaleGoods'],
+            $doc + ['NumFiscal' => '8547699814', 'DocClass' => 'Check', 'CheckDocType' => 'CloseShift'],
+            $doc + ['NumFiscal' => '8554453974', 'DocClass' => 'Check', 'CheckDocType' => 'OpenShift'],
+            ['ErrorCode' => 'Ok', 'Shifts' => [['OpenShiftFiscalNum' => '8554453974',
+                'Closed' => null, 'CloseShiftFiscalNum' => null, 'Testing' => false]]],
+            $state,
+            ['ErrorCode' => 'Ok'],
+            ['ErrorCode' => 'Ok', 'ShiftState' => 0, 'NextLocalNum' => 1594, 'OfflineDocumentsPresent' => false],
+        ];
+    }
+
+    public function test_cashalot_verified_shift_recovery(): void
+    {
+        $sequence = Http::fakeSequence();
+        foreach ($this->mismatchResponses() as $response) {
+            $sequence->push($response);
+        }
+        $result = (new CashalotApiClient(['numfiscal' => '4001401122']))->synchronize('8554453974', true);
+        self::assertSame('ZRep', $result['Documents'][1589]['Type']);
+        self::assertSame(1594, $result['NextLocalNum']);
+        self::assertSame(['TransactionsRegistrarState', 'DocumentInfoByLocalNum', 'DocumentInfoByLocalNum',
+            'DocumentInfoByLocalNum', 'Shifts', 'TransactionsRegistrarState', 'Cleanup', 'TransactionsRegistrarState'],
+            CashalotCommandLog::orderBy('id')->pluck('command')->all());
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('blockedRecoveryCases')]
+    public function test_cashalot_blocks_unverified_recovery(string $case): void
+    {
+        $responses = $this->mismatchResponses();
+        switch ($case) {
+            case 'offline': $responses[0]['OfflineDocumentsPresent'] = true; break;
+            case 'count': $responses[0]['ErrorMessage'] .= '1'; break;
+            case 'sale': $responses[1]['DocClass'] = 'Check'; break;
+            case 'revoked': $responses[2]['Revoked'] = true; break;
+            case 'history': $responses[4]['Shifts'][0]['OpenShiftFiscalNum'] = '999'; break;
+            case 'changed': $responses[5]['ErrorMessage'] = str_replace('1592', '1593', $responses[5]['ErrorMessage']); break;
+        }
+        $sequence = Http::fakeSequence();
+        foreach ($responses as $response) {
+            $sequence->push($response);
+        }
+        try {
+            (new CashalotApiClient(['numfiscal' => '4001401122']))->synchronize(
+                $case === 'wrong' ? '1591' : '8554453974', $case !== 'consent');
+            self::fail('Unexpected recovery');
+        } catch (\RuntimeException $e) {
+            self::assertSame(\RuntimeException::class, get_class($e));
+        }
+        Http::assertNotSent(fn ($r) => $r['Command'] === 'Cleanup');
+    }
+
+    public static function blockedRecoveryCases(): array
+    {
+        return array_map(fn ($case) => [$case], ['offline', 'count', 'sale', 'revoked', 'history', 'changed', 'wrong', 'consent']);
+    }
 }
