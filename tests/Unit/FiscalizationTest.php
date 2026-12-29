@@ -544,4 +544,48 @@ final class FiscalizationTest extends TestCase
         }
         Http::assertNothingSent();
     }
+
+    public function test_cashalot_x_report_reads_open_shift_without_closing_it(): void
+    {
+        Http::fakeSequence()->push(['ErrorCode' => 'Ok', 'ShiftState' => 1, 'NextLocalNum' => 1595])
+            ->push(['ErrorCode' => 'Ok', 'ShiftOpened' => '2026-12-29T09:00:00+02:00',
+                'Visualization' => base64_encode('X-звіт'), 'Totals' => [
+                    'ZREPREALIZ' => ['SUM' => 2179.30, 'ORDERSCNT' => 2, 'PAYFORMS' => [
+                        ['PAYFORMNM' => 'Картка', 'SUM' => 2000], ['PAYFORMNM' => 'Готівка', 'SUM' => 179.30]]],
+                    'ZREPRETURN' => ['SUM' => 20, 'ORDERSCNT' => 1, 'PAYFORMS' => [['PAYFORMNM' => 'Картка', 'SUM' => 20]]],
+                    'ZREPBODY' => ['SERVICEINPUT' => 50, 'SERVICEOUTPUT' => 10],
+                ]]);
+        $report = (new CashalotApiClient(['numfiscal' => '123']))->xReport();
+        self::assertSame(217930, $report['sales']);
+        self::assertSame(2000, $report['payments'][0]['returns']);
+        self::assertSame(5000, $report['in']);
+        self::assertSame('X-звіт', $report['text']);
+        self::assertSame(['TransactionsRegistrarState', 'LastShiftTotals'],
+            CashalotCommandLog::orderBy('id')->pluck('command')->all());
+    }
+
+    public function test_cashalot_x_report_skips_closed_shift(): void
+    {
+        Http::fakeSequence()->push(['ErrorCode' => 'Ok', 'ShiftState' => 0, 'NextLocalNum' => 1595]);
+        try {
+            (new CashalotApiClient(['numfiscal' => '123']))->xReport();
+            self::fail('Closed shift');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('відкритої зміни', $e->getMessage());
+        }
+        Http::assertSentCount(1);
+    }
+
+    public function test_checkbox_x_report_preserves_kopecks(): void
+    {
+        Http::fakeSequence()->push(['access_token' => 'demo'])
+            ->push(['id' => 'register', 'fiscal_number' => '123', 'is_test' => true])
+            ->push(['id' => 'S1', 'status' => 'OPENED', 'cash_register' => ['fiscal_number' => '123']])
+            ->push(['shift_id' => 'S1', 'is_z_report' => false, 'sell_receipts_count' => 1, 'return_receipts_count' => 0,
+                'payments' => [['label' => 'Картка', 'sell_sum' => 217930, 'return_sum' => 0, 'service_in' => 0, 'service_out' => 0]]], 201);
+        $report = (new \App\Services\CheckboxApiClient($this->register))->command('XReport');
+        self::assertSame(217930, $report['sales']);
+        Http::assertSent(fn ($request) => $request->method() === 'POST' && str_ends_with($request->url(), '/api/v1/reports'));
+        Http::assertSentCount(4);
+    }
 }

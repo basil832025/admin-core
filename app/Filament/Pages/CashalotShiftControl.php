@@ -28,6 +28,9 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
     #[\Livewire\Attributes\Locked]
     public array $syncPreview = [];
 
+    #[\Livewire\Attributes\Locked]
+    public array $shiftReport = [];
+
     protected static ?string $navigationGroup = null;
 
     protected static ?string $navigationLabel = 'Управління змінами';
@@ -174,6 +177,36 @@ class CashalotShiftControl extends Page implements Forms\Contracts\HasForms
                     $vis = (bool) Arr::get($state, 'visualization', false);
                     $this->call('CloseShift', fn (CashalotApiClient $api) => $api->closeShift($zrepAuto, $vis));
                 }),
+
+            Action::make('xReport')
+                ->label('X-звіт')
+                ->icon('heroicon-o-chart-bar')
+                ->color('gray')
+                ->modalHeading('X-звіт · Поточна зміна')
+                ->modalWidth('2xl')
+                ->modalSubmitAction(false)
+                ->modalCancelActionLabel('Закрити звіт')
+                ->mountUsing(function (Action $action): void {
+                    abort_unless(static::canAccess(), 403);
+                    $this->shiftReport = [];
+                    $register = Prro::where('is_active', true)->findOrFail($this->data['prro_id'] ?? null);
+                    try {
+                        $report = match ($register->provider) {
+                            'cashalot' => (new CashalotApiClient(app(\App\Services\PrroConfigService::class)
+                                ->getForCashalot($register)))->xReport(),
+                            'checkbox' => (new \App\Services\CheckboxApiClient($register))->command('XReport'),
+                            default => throw new \RuntimeException('Каса не підтримує X-звіт.'),
+                        };
+                        $this->shiftReport = $report + ['number' => $register->prro_number,
+                            'test' => $register->is_test, 'time' => now('Europe/Kyiv')->format('d.m.Y H:i:s')];
+                    } catch (\Throwable $e) {
+                        Notification::make()->danger()->title('X-звіт недоступний')
+                            ->body(get_class($e) === \RuntimeException::class
+                                ? $e->getMessage() : 'Перевірте журнал команд та стан каси.')->send();
+                        $action->cancel();
+                    }
+                })
+                ->modalContent(fn () => view('filament.pages.shift-x-report', ['report' => $this->shiftReport])),
 
             Action::make('registerZ')->visible(fn () => $this->cashalotSelected())
                 ->label('Z-звіт')

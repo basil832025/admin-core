@@ -197,6 +197,18 @@ final class CheckboxApiClient
             if (($shift['status'] ?? '') !== 'OPENED') {
                 throw new RuntimeException('Немає відкритої зміни.');
             }
+            if ($action === 'XReport') {
+                if (empty($shift['id'])) {
+                    throw new RuntimeException('Checkbox не повернув номер зміни.');
+                }
+                $report = $this->request('reports', []);
+                if (($report['is_z_report'] ?? null) !== false || ($report['shift_id'] ?? null) !== $shift['id']
+                    || ! is_array($report['payments'] ?? null)) {
+                    throw new RuntimeException('Не вдалося підтвердити X-звіт поточної зміни Checkbox.');
+                }
+
+                return ShiftXReport::checkbox($report, $shift['opened_at'] ?? null);
+            }
             if ($action === 'CloseShift') {
                 $result = $this->request('shifts/'.$shift['id'].'/close', ['skip_client_name_check' => false]);
                 for ($i = 0; $i < 3 && ($result['status'] ?? '') === 'CLOSING'; $i++) {

@@ -134,6 +134,30 @@ class CashalotApiClient
         ]);
     }
 
+    public function xReport(): array
+    {
+        return $this->exclusive(function () {
+            $state = $this->checkedState();
+            if ((int) $state['ShiftState'] !== 1) {
+                throw new \RuntimeException('Немає відкритої зміни.');
+            }
+            $response = $this->send([
+                'Command' => 'LastShiftTotals',
+                'UID' => (string) Str::uuid(),
+                'NumFiscal' => $this->prroConfig()['numfiscal'],
+                'Visualization' => true,
+            ]);
+            if (strtolower($response['ErrorCode'] ?? '') !== 'ok') {
+                throw new \RuntimeException($response['ErrorMessage'] ?? 'Не вдалося отримати X-звіт Cashalot.');
+            }
+            if (empty($response['ShiftOpened'])) {
+                throw new \RuntimeException('Cashalot не підтвердив відкриту зміну.');
+            }
+
+            return ShiftXReport::cashalot($response);
+        });
+    }
+
     public function openShift(array $options = []): array
     {
         $prro = $this->prroConfig();
