@@ -4,7 +4,12 @@ namespace App\Filament\Resources\Shop;
 
 use App\Filament\Resources\Shop\CashalotLogResource\Pages;
 use App\Models\Shop\CashalotLog;
+use App\Services\FiscalizationService;
 use Filament\Facades\Filament;
+use Filament\Forms\Components\Checkbox;
+use Filament\Forms\Form;
+use Filament\Notifications\Notification;
+use Illuminate\Support\Collection;
 use Filament\Forms\Components\DatePicker;
 use Filament\Resources\Resource;
 use Filament\Tables;
@@ -170,6 +175,10 @@ class CashalotLogResource extends Resource
                         'skipped' => 'skipped',
                     ]),
 
+                Filter::make('cashalot_rejected')->label('Cashalot: відмови для звірки')
+                    ->query(fn (Builder $query) => $query->where('provider', 'cashalot')->where('operation', 'sale')
+                        ->where('status', 'unknown')->whereIn('error_code', ['ShiftNotOpened', 'CheckLocalNumberInvalid'])),
+
                 SelectFilter::make('payment_type')
                     ->label('Оплата')
                     ->multiple()
@@ -215,6 +224,10 @@ class CashalotLogResource extends Resource
             ])
             ->actions([
                 Tables\Actions\ViewAction::make(),
+                self::reviewAction(Tables\Actions\Action::make('reviewSale'))
+                    ->visible(fn ($record) => $record->canResubmitCashalot() && CashalotLog::allowed('fiscal_retry'))
+                    ->mountUsing(fn ($livewire, $record, Form $form, $action) =>
+                        self::prepareReview($livewire, collect([$record]), $form, $action)),
                 Tables\Actions\Action::make('verify')->label('Перевірити')
                     ->visible(fn ($record) => $record->provider === 'checkbox' && in_array($record->status, ['pending', 'unknown'], true)
                         && CashalotLog::allowed('fiscal_retry'))
@@ -254,7 +267,60 @@ class CashalotLogResource extends Resource
                     ->action(fn ($record) => app(\App\Services\FiscalizationService::class)
                         ->fiscalizeReturnCheck($record->order, $record, auth('admin')->id())),
             ])
-            ->bulkActions([]);
+            ->checkIfRecordIsSelectableUsing(fn ($record) => $record->canResubmitCashalot() && CashalotLog::allowed('fiscal_retry'))
+            ->bulkActions([
+                self::reviewAction(Tables\Actions\BulkAction::make('reviewSales'))
+                    ->visible(fn () => CashalotLog::allowed('fiscal_retry'))
+                    ->mountUsing(fn ($livewire, $records, Form $form, $action) =>
+                        self::prepareReview($livewire, $records, $form, $action))
+                    ->deselectRecordsAfterCompletion(),
+            ]);
+    }
+
+    private static function prepareReview(Pages\ListCashalotLogs $page, Collection $records, Form $form, $action): void
+    {
+        abort_unless(static::canAccessModule() && CashalotLog::allowed('fiscal_retry'), 403);
+        $page->reviewedSales = [];
+        try {
+            if ($page->pendingSales || $records->isEmpty() || $records->pluck('prro_id')->unique()->count() !== 1) {
+                throw new \LogicException('Дочекайтеся завершення обробки та виберіть чеки однієї каси.');
+            }
+            $review = [];
+            $service = app(FiscalizationService::class);
+            foreach ($records->sortBy('id') as $record) {
+                $log = $record->fresh();
+                $service->assertResubmittable($log);
+                $review[] = ['id' => $log->id, 'fingerprint' => $log->reviewFingerprint(),
+                    'order' => $log->shop_order_id, 'sum' => $log->check_sum, 'register' => $log->register_number,
+                    'payment' => $log->payment_type, 'date' => $log->created_at->format('d.m.Y H:i')];
+            }
+            $page->reviewedSales = $review;
+            $form->fill();
+        } catch (\LogicException $e) {
+            Notification::make()->danger()->title('Відправку заблоковано')->body($e->getMessage())->persistent()->send();
+            $action->cancel();
+        }
+    }
+
+    private static function reviewAction(Tables\Actions\Action|Tables\Actions\BulkAction $action): Tables\Actions\Action|Tables\Actions\BulkAction
+    {
+        return $action->label('Повторна фіскалізація')->color('danger')
+            ->modalHeading('Повторна фіскалізація Cashalot')
+            ->modalContent(fn ($livewire) => view('filament.pages.cashalot-review-sales', ['sales' => $livewire->reviewedSales]))
+            ->form([
+                Checkbox::make('verified')->accepted()->label('Звірено кожну оплату та повернення. У ДПС і на інших касах немає чеків на ці продажі.'),
+                Checkbox::make('approved')->accepted()->label('Порядок виправлення погоджено з бухгалтером. Підтверджую фіскалізацію поточною датою.'),
+            ])
+            ->modalSubmitActionLabel('Відправити перевірені чеки')
+            ->action(function ($livewire, array $data): void {
+                abort_unless(static::canAccessModule() && CashalotLog::allowed('fiscal_retry')
+                    && ($data['verified'] ?? false) === true && ($data['approved'] ?? false) === true
+                    && $livewire->reviewedSales && ! $livewire->pendingSales, 403);
+                $livewire->pendingSales = $livewire->reviewedSales;
+                $livewire->reviewedSales = [];
+                $livewire->processedSales = 0;
+                $livewire->js('$wire.processNextSale()');
+            });
     }
 
     public static function getPages(): array

@@ -472,4 +472,76 @@ final class FiscalizationTest extends TestCase
     {
         return array_map(fn ($case) => [$case], ['offline', 'count', 'sale', 'revoked', 'history', 'changed', 'wrong', 'consent', 'document']);
     }
+
+    private function rejectedSale(): CashalotLog
+    {
+        $this->register->update(['provider' => 'cashalot', 'protected_key' => 'demo-key',
+            'protected_password' => 'demo-password', 'certificate_base64' => 'cert']);
+        return CashalotLog::create([
+            'provider' => 'cashalot', 'operation' => 'sale', 'shop_order_id' => $this->order->id,
+            'prro_id' => $this->register->id, 'register_number' => '123', 'test_mode' => true,
+            'external_id' => (string) \Illuminate\Support\Str::uuid(), 'status' => 'unknown',
+            'error_code' => 'ShiftNotOpened', 'check_sum' => 95, 'payment_type' => 'LiqPay',
+            'response_payload' => ['ErrorCode' => 'ShiftNotOpened', 'NumLocal' => 0, 'Offline' => false],
+            'request_payload' => ['CHECKHEAD' => ['TESTING' => true, 'DOCTYPE' => 'SaleGoods', 'DOCSUBTYPE' => 'CheckGoods'],
+                'CHECKTOTAL' => ['SUM' => 95], 'CHECKBODY' => [['SUM' => 95]], 'CHECKPAY' => [['SUM' => 95]]],
+        ])->fresh();
+    }
+
+    public function test_reviewed_sale_reuses_payload_and_blocks_replay(): void
+    {
+        $log = $this->rejectedSale();
+        $review = $log->reviewFingerprint();
+        Http::fakeSequence()->push(['ErrorCode' => 'Ok', 'NextLocalNum' => 1594, 'ShiftState' => 1])
+            ->push(['ErrorCode' => 'Ok', 'NumFiscal' => 'F123']);
+        $service = new FiscalizationService;
+        $service->resubmitReviewed($log, $review);
+        self::assertSame('success', $log->fresh()->status);
+        Http::assertSent(fn ($r) => $r['Command'] === 'RegisterCheck' && ! $r['AutoOpenShift']
+            && $r['UID'] === $log->external_id && $r['Check'] === $log->request_payload);
+        self::assertSame(['review:ShiftNotOpened', 'resubmit', 'email'], DB::table('bs_shop_fiscal_attempts')->orderBy('id')->pluck('action')->all());
+        $this->expectException(\LogicException::class);
+        $service->resubmitReviewed($log, $review);
+    }
+
+    public function test_closed_shift_never_queues_reviewed_sale(): void
+    {
+        $log = $this->rejectedSale();
+        Http::fakeSequence()->push(['ErrorCode' => 'Ok', 'NextLocalNum' => 1594, 'ShiftState' => 0]);
+        try {
+            (new FiscalizationService)->resubmitReviewed($log, $log->reviewFingerprint());
+            self::fail('Closed shift');
+        } catch (\LogicException $e) {
+            self::assertStringContainsString('закрито', $e->getMessage());
+        }
+        self::assertSame('unknown', $log->fresh()->status);
+        Http::assertSentCount(1);
+    }
+
+    public function test_ambiguous_response_cannot_be_resubmitted(): void
+    {
+        $log = $this->rejectedSale();
+        Http::fakeSequence()->push(['ErrorCode' => 'Ok', 'NextLocalNum' => 1594, 'ShiftState' => 1])
+            ->pushStatus(504);
+        (new FiscalizationService)->resubmitReviewed($log, $log->reviewFingerprint());
+        self::assertSame('unknown', $log->refresh()->status);
+        self::assertFalse($log->canResubmitCashalot());
+    }
+
+    public function test_duplicate_order_is_blocked_before_contacting_cashalot(): void
+    {
+        $log = $this->rejectedSale();
+        $other = $log->replicate();
+        $other->external_id = (string) \Illuminate\Support\Str::uuid();
+        $other->status = 'success';
+        $other->save();
+        Http::fake();
+        try {
+            (new FiscalizationService)->resubmitReviewed($log, $log->reviewFingerprint());
+            self::fail('Duplicate order');
+        } catch (\LogicException $e) {
+            self::assertStringContainsString('інший чек', $e->getMessage());
+        }
+        Http::assertNothingSent();
+    }
 }

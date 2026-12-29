@@ -21,6 +21,25 @@ class CashalotLog extends Model
         $query->where(fn ($q) => $q->where('operation', 'return')->orWhere('payment_type', 'Cashalot return'));
     }
 
+    public function canResubmitCashalot(): bool
+    {
+        return $this->provider === 'cashalot' && $this->operation === 'sale' && $this->status === 'unknown'
+            && $this->shop_order_id && $this->prro_id && $this->register_number && $this->external_id
+            && ! $this->num_fiscal && ! $this->fiscalized_at && ! $this->source_id
+            && in_array($this->error_code, ['ShiftNotOpened', 'CheckLocalNumberInvalid'], true)
+            && ($this->response_payload['ErrorCode'] ?? null) === $this->error_code
+            && empty($this->response_payload['NumFiscal']) && empty($this->response_payload['Offline'])
+            && (int) ($this->response_payload['NumLocal'] ?? 0) === 0;
+    }
+
+    public function reviewFingerprint(): string
+    {
+        $lastAttempt = \Illuminate\Support\Facades\DB::table('bs_shop_fiscal_attempts')
+            ->where('receipt_id', $this->id)->max('id');
+
+        return hash('sha256', serialize([$this->getRawOriginal(), config('project.name'), $lastAttempt]));
+    }
+
     public function canInspectRejection(): bool
     {
         return $this->provider === 'checkbox' && $this->status === 'failed'

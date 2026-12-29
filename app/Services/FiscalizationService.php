@@ -127,12 +127,51 @@ final class FiscalizationService extends CashalotFiscalService
 
     public function process(CashalotLog $log, bool $manual = false): void
     {
+        $this->runAttempt($log, $manual);
+    }
+
+    public function assertResubmittable(CashalotLog $log): void
+    {
+        $payload = $log->request_payload;
+        if (! $log->canResubmitCashalot() || ! $log->order()->exists()
+            || $log->test_mode === null || (bool) $log->test_mode !== $this->registerFor($log)?->is_test
+            || data_get($payload, 'CHECKHEAD.TESTING') !== (bool) $log->test_mode
+            || data_get($payload, 'CHECKHEAD.DOCTYPE') !== 'SaleGoods'
+            || data_get($payload, 'CHECKHEAD.DOCSUBTYPE') !== 'CheckGoods'
+            || empty($payload['CHECKBODY']) || empty($payload['CHECKPAY'])
+            || $log->check_sum <= 0 || ! is_numeric(data_get($payload, 'CHECKTOTAL.SUM'))
+            || round((float) $payload['CHECKTOTAL']['SUM'], 2) !== (float) $log->check_sum) {
+            throw new LogicException("Чек №{$log->id} не пройшов перевірку каси, замовлення або суми.");
+        }
+        if (CashalotLog::sales()->where('shop_order_id', $log->shop_order_id)->whereKeyNot($log->id)
+            ->where('status', '!=', 'skipped')->exists()
+            || \App\Models\Shop\CashalotCommandLog::where('command', 'RegisterCheck')
+                ->where('prro_num_fiscal', $log->register_number)->where('request_payload->UID', $log->external_id)
+                ->where(fn ($q) => $q->where('status', 'success')->orWhereNotNull('result_num_fiscal')
+                    ->orWhereNull('error_code')->orWhereNotIn('error_code', ['ShiftNotOpened', 'CheckLocalNumberInvalid']))->exists()) {
+            throw new LogicException("Замовлення №{$log->shop_order_id}: знайдено інший чек або непідтверджену спробу. Звірте журнал.");
+        }
+    }
+
+    public function resubmitReviewed(CashalotLog $log, string $fingerprint): void
+    {
+        $this->runAttempt($log, true, $fingerprint);
+    }
+
+    private function runAttempt(CashalotLog $log, bool $manual, ?string $review = null): void
+    {
         $lock = Cache::lock('fiscal:'.config('project.name').':'.$log->id, 300);
-        $lock->get(function () use ($log, $manual) {
+        $lock->get(function () use ($log, $manual, $review) {
             $log->refresh();
-            $readOnly = in_array($log->status, ['pending', 'unknown'], true);
+            if ($review !== null) {
+                if ($log->reviewFingerprint() !== $review) {
+                    throw new LogicException('Дані чека змінилися. Перевірте його повторно.');
+                }
+                $this->assertResubmittable($log);
+            }
+            $readOnly = $review === null && in_array($log->status, ['pending', 'unknown'], true);
             if (! $log->external_id || ($readOnly && $log->provider !== 'checkbox')
-                || (! $readOnly && ! in_array($log->status, ['queued', 'retry'], true))) {
+                || ($review === null && ! $readOnly && ! in_array($log->status, ['queued', 'retry'], true))) {
                 return;
             }
             $start = microtime(true);
@@ -192,8 +231,32 @@ final class FiscalizationService extends CashalotFiscalService
                     }
                     $this->api = new CashalotApiClient($config);
                     $this->credentials = $config;
-                    $result = $this->api->registerCheck($log->request_payload, ['uid' => $log->external_id],
-                        function () use ($log, &$sent) {
+                    $options = ['uid' => $log->external_id];
+                    if ($review !== null) {
+                        $options['auto_open_shift'] = false;
+                    }
+                    $result = $this->api->registerCheck($log->request_payload, $options,
+                        function () use ($log, &$sent, $review) {
+                            if ($review !== null) {
+                                $sent = DB::transaction(function () use ($log, $review) {
+                                    Order::whereKey($log->shop_order_id)->lockForUpdate()->firstOrFail();
+                                    $current = CashalotLog::whereKey($log->id)->lockForUpdate()->firstOrFail();
+                                    if ($current->reviewFingerprint() !== $review) {
+                                        throw new LogicException('Дані чека змінилися.');
+                                    }
+                                    $this->assertResubmittable($current);
+                                    $this->attempt($current, 'review:'.$current->error_code, 'confirmed');
+                                    if (! $current->update(['status' => 'pending'])) {
+                                        throw new LogicException('Не вдалося зарезервувати чек.');
+                                    }
+
+                                    return true;
+                                });
+
+                                $log->refresh();
+
+                                return $sent;
+                            }
                             $existing = CashalotLog::where('shop_order_id', $log->shop_order_id)
                                 ->where('status', 'success');
                             if (($log->operation === 'return' ? $existing->returns() : $existing->sales())->exists()) {
@@ -219,12 +282,18 @@ final class FiscalizationService extends CashalotFiscalService
                     'fiscalized_at' => $status === 'success' ? now() : null,
                 ]);
             } catch (Throwable $e) {
+                if ($review !== null && ! $sent) {
+                    $this->attempt($log, 'resubmit', 'blocked');
+                    throw new LogicException(get_class($e) === \RuntimeException::class || $e instanceof LogicException
+                        ? $e->getMessage() : 'Не вдалося перевірити касу. Чек не відправлено.');
+                }
                 $log->update(['status' => $sent ? 'unknown' : 'retry', 'error_code' => $sent ? 'VERIFY' : 'PRECHECK',
                     'error_message' => $e instanceof LogicException || get_class($e) === \RuntimeException::class
                         ? $e->getMessage() : 'Перевірте доступність ПРРО та журнал команд.']);
             }
             $log->update(['duration_ms' => (int) ((microtime(true) - $start) * 1000)]);
-            $this->attempt($log, $readOnly ? 'verify' : ($manual ? 'manual' : 'submit'), $log->status);
+            $action = $review !== null ? 'resubmit' : ($readOnly ? 'verify' : ($manual ? 'manual' : 'submit'));
+            $this->attempt($log, $action, $log->status);
             if ($log->status === 'success' && $log->operation === 'sale') {
                 try {
                     $this->deliver($log, $client ?? null);
