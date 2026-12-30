@@ -81,13 +81,23 @@ final class TelegramOrders
     private function message(Order $order, string $template, string $event, OrderStatus $status): string
     {
         $lines = [];
+        $bottles = [];
         foreach ($order->items as $item) {
             $meta = $item->meta ?? [];
+            if (($meta['line_type'] ?? null) === 'bottle') {
+                $title = ($meta['bottle_title'] ?? '') ?: 'Стандартний';
+                $label = 'Флакон · '.$title.' · '.number_format($item->unit_price, 2, ',', ' ').' грн';
+                $bottles[$label] = ($bottles[$label] ?? 0) + (int) $item->qty;
+                continue;
+            }
             $name = $meta['name'] ?? $item->product?->display_title ?? $item->product?->title ?? 'Товар';
             $lines[] = '• '.trim(($meta['brand'] ?? '').' '.$name.' '.($meta['volume'] ?? '')).' × '.(int) $item->qty;
             if ($box = data_get($meta, 'discovery_box.label')) {
                 $lines[] = '• Пакування Discovery · '.$box.' × '.(int) $item->qty;
             }
+        }
+        foreach ($bottles as $label => $qty) {
+            $lines[] = '• '.$label.' × '.$qty;
         }
         return strtr($template, [
             '{event}' => $event,

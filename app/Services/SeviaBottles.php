@@ -38,7 +38,8 @@ final class SeviaBottles
 
     public static function resolve(array $meta, ?array $options): array
     {
-        if (! empty($meta['discovery_slot'])) {
+        // Older Discovery carts predate numbered slots. Atomizers are included in both formats.
+        if (! empty($meta['discovery_slot']) || (! empty($meta['discovery_53']) && ! empty($meta['discovery_set_id']))) {
             return array_diff_key($meta, array_flip(['bottle_id', 'bottle_price', 'bottle_title', 'bottle_description', 'bottle_image']));
         }
         if ($options === null) {

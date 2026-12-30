@@ -8,6 +8,14 @@ use PHPUnit\Framework\TestCase;
 
 class DiscoveryTest extends TestCase
 {
+    public function test_legacy_discovery_includes_atomizers_but_regular_decants_still_pay(): void
+    {
+        $options = [(object) ['id' => 86, 'price' => 25, 'title' => 'Стандартний']];
+        $set = ['discovery_53' => true, 'discovery_set_id' => 'discovery53-123', 'volume' => '3 мл'];
+        $this->assertSame($set, SeviaBottles::resolve($set + ['bottle_id' => 86, 'bottle_price' => 25], $options));
+        $this->assertSame(25.0, SeviaBottles::resolve(['volume' => '3 мл'], $options)['bottle_price']);
+    }
+
     public function test_replacing_packaging_does_not_accumulate_charges(): void
     {
         $meta = ['discovery_slot' => 1, 'discovery_discount' => 15, 'discount_box' => false];
