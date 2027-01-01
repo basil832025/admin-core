@@ -7,6 +7,8 @@ use App\Services\NovaPostApiClient;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 
+Schedule::command('sms:update-ip-directory')->dailyAt('03:35')->withoutOverlapping();
+
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');

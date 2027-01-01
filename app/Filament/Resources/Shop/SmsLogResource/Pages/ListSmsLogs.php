@@ -8,4 +8,9 @@ use Filament\Resources\Pages\ListRecords;
 class ListSmsLogs extends ListRecords
 {
     protected static string $resource = SmsLogResource::class;
+
+    protected function getHeaderWidgets(): array
+    {
+        return SmsLogResource::getWidgets();
+    }
 }

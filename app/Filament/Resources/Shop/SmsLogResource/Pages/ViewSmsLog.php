@@ -23,6 +23,8 @@ class ViewSmsLog extends ViewRecord
                     TextEntry::make('normalized_phone')->label('Телефон'),
                     TextEntry::make('client.name')->label('Клієнт')->placeholder('—'),
                     TextEntry::make('context.ip')->label('IP')->placeholder('—')->copyable(),
+                    TextEntry::make('ip_network.country')->label('Країна IP')->placeholder('—'),
+                    TextEntry::make('ip_network.network')->label('Оператор мережі')->placeholder('—'),
                     TextEntry::make('context.blocked_reason')->label('Причина блокування')->placeholder('—'),
                     TextEntry::make('context.user_agent')->label('User-Agent')->placeholder('—')->columnSpanFull(),
                     TextEntry::make('sender')->label('Sender')->placeholder('—'),

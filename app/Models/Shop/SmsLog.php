@@ -2,6 +2,8 @@
 
 namespace App\Models\Shop;
 
+use App\Services\Sms\SmsIpDirectory;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -37,6 +39,20 @@ class SmsLog extends Model
         'provider_response' => 'array',
         'delivery_checked_at' => 'datetime',
     ];
+
+    protected function ipNetwork(): Attribute
+    {
+        return Attribute::get(function () {
+            $ip = $this->context['ip'] ?? null;
+            $network = is_string($ip) ? SmsIpDirectory::lookup($ip) : null;
+            if ($network && preg_match('/^[A-Z]{2}$/', $network['country'])) {
+                $code = $network['country'];
+                $network['country'] = \Locale::getDisplayRegion('und_'.$code, 'uk').' ('.$code.')';
+            }
+
+            return $network;
+        })->shouldCache();
+    }
 
     public function client(): BelongsTo
     {

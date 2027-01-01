@@ -52,6 +52,11 @@ class SmsLogResource extends Resource
         return static::canAccessModule();
     }
 
+    public static function getWidgets(): array
+    {
+        return [SmsLogResource\Widgets\SmsProtection::class];
+    }
+
     public static function table(Table $table): Table
     {
         return $table
@@ -73,6 +78,9 @@ class SmsLogResource extends Resource
                     ->searchable()
                     ->placeholder('—'),
                 TextColumn::make('context.ip')->label('IP')->copyable()->toggleable(),
+                TextColumn::make('ip_network.country')->label('Країна IP')->placeholder('—')->toggleable(),
+                TextColumn::make('ip_network.network')->label('Оператор мережі')->placeholder('—')
+                    ->limit(28)->tooltip(fn (SmsLog $record) => $record->ip_network['network'] ?? null)->toggleable(),
                 TextColumn::make('context.blocked_reason')->label('Причина блокування')->badge()->color('danger'),
                 TextColumn::make('context.user_agent')->label('User-Agent')->limit(55)
                     ->tooltip(fn (SmsLog $record) => data_get($record->context, 'user_agent'))
