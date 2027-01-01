@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Shop\SmsLogResource\Pages;
 
 use App\Filament\Resources\Shop\SmsLogResource;
+use App\Models\Shop\SmsLog;
 use Filament\Infolists\Components\Section;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Infolists\Infolist;
@@ -38,24 +39,30 @@ class ViewSmsLog extends ViewRecord
             Section::make('Context')
                 ->collapsed()
                 ->schema([
-                    TextEntry::make('context')
-                        ->formatStateUsing(fn ($state) => json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE))
-                        ->columnSpanFull(),
+                    self::jsonEntry('context'),
                 ]),
             Section::make('Payload')
                 ->collapsed()
                 ->schema([
-                    TextEntry::make('provider_payload')
-                        ->formatStateUsing(fn ($state) => json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE))
-                        ->columnSpanFull(),
+                    self::jsonEntry('provider_payload'),
                 ]),
             Section::make('Response')
                 ->collapsed()
                 ->schema([
-                    TextEntry::make('provider_response')
-                        ->formatStateUsing(fn ($state) => json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE))
-                        ->columnSpanFull(),
+                    self::jsonEntry('provider_response'),
                 ]),
         ]);
+    }
+
+    private static function jsonEntry(string $field): TextEntry
+    {
+        // TextEntry joins arrays before formatting, so provide a scalar state.
+        return TextEntry::make($field)
+            ->state(static fn (SmsLog $record): ?string => $record->$field === null
+                ? null
+                : json_encode($record->$field, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE))
+            ->placeholder('—')
+            ->extraAttributes(['class' => 'whitespace-pre-wrap break-all'])
+            ->columnSpanFull();
     }
 }
