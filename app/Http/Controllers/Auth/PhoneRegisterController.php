@@ -76,6 +76,8 @@ class PhoneRegisterController extends Controller
             ], 422);
         }
 
+        app(\App\Services\Sms\SmsGuard::class)->authorize($r, $digits, 'register');
+
         // 2) готовим код и пейлоад
         $state    = Cache::get($key, []);
         $code     = $state['code']

@@ -998,6 +998,8 @@ class ClientAuthController extends Controller
             throw ValidationException::withMessages(['phone' => 'Повторна відправка поки недоступна.']);
         }
 
+        app(\App\Services\Sms\SmsGuard::class)->authorize($r, $digits, 'register');
+
         $code = random_int(1000,9999);
 
         Cache::put($key, [
@@ -1202,6 +1204,8 @@ class ClientAuthController extends Controller
                 'phone.regex'    => 'Невірний формат номера телефону. Приклад: +38 0XX XXX XX XX',
             ]
         );
+
+        app(\App\Services\Sms\SmsGuard::class)->authorize($r, $digits, 'login');
 
         // 3) Проверяем, существует ли пользователь
         $candidates = array_unique([

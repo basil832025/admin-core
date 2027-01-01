@@ -61,6 +61,8 @@ class PasswordResetSmsController extends Controller
             ]);
         }
 
+        app(\App\Services\Sms\SmsGuard::class)->authorize($r, $digits, 'password_reset');
+
         // 2) берём существующее состояние (чтобы не потерять attempts при переотправке)
         $state = Cache::get($key, []);
         $code  = $state['code']

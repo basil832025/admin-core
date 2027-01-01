@@ -22,6 +22,9 @@ return [
 
 
     'sms' => [
+        'hourly_limit' => (int) env('SMS_HOURLY_LIMIT', 30),
+        'daily_limit' => (int) env('SMS_DAILY_LIMIT', 150),
+        'alert_email' => env('SMS_ALERT_EMAIL'),
         'fake'      => env('SMS_FAKE', env('APP_ENV') === 'local'),
         'test_code' => env('SMS_TEST_CODE', '1234'),
     ],

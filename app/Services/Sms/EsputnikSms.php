@@ -28,6 +28,7 @@ class EsputnikSms
             'phoneNumbers' => [$phone],
         ];
 
+        $context += request()->attributes->get('sms_audit', []);
         $smsLog = SmsLog::create([
             'client_id' => Arr::get($context, 'client_id'),
             'channel' => 'esputnik',

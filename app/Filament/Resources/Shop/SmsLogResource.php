@@ -72,6 +72,11 @@ class SmsLogResource extends Resource
                     ->label('Клієнт')
                     ->searchable()
                     ->placeholder('—'),
+                TextColumn::make('context.ip')->label('IP')->copyable()->toggleable(),
+                TextColumn::make('context.blocked_reason')->label('Причина блокування')->badge()->color('danger'),
+                TextColumn::make('context.user_agent')->label('User-Agent')->limit(55)
+                    ->tooltip(fn (SmsLog $record) => data_get($record->context, 'user_agent'))
+                    ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('sender')
                     ->label('Sender')
                     ->toggleable(),
@@ -92,7 +97,7 @@ class SmsLogResource extends Resource
                     ->color(fn (?string $state) => match (strtoupper((string) $state)) {
                         'OK', 'DELIVERED' => 'success',
                         'PENDING', 'PROCESSING' => 'warning',
-                        'FAILED', 'ERROR', 'UNDELIVERED', 'REJECTED' => 'danger',
+                        'BLOCKED', 'FAILED', 'ERROR', 'UNDELIVERED', 'REJECTED' => 'danger',
                         default => 'secondary',
                     })
                     ->sortable(),
@@ -110,6 +115,8 @@ class SmsLogResource extends Resource
             ])
             ->defaultSort('id', 'desc')
             ->filters([
+                SelectFilter::make('provider_status')->label('Захист SMS')
+                    ->options(['BLOCKED' => 'Заблоковано']),
                 SelectFilter::make('message_type')
                     ->label('Тип')
                     ->options([
@@ -147,6 +154,7 @@ class SmsLogResource extends Resource
             ->actions([
                 Tables\Actions\Action::make('checkStatus')
                     ->label('Отримати статус')
+                    ->hidden(fn (SmsLog $record) => $record->provider_status === 'BLOCKED')
                     ->icon('heroicon-o-arrow-path')
                     ->action(function (SmsLog $record, EsputnikSms $sms): void {
                         try {
