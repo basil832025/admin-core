@@ -14,16 +14,15 @@ use Illuminate\Support\Facades\RateLimiter;
 
 class SmsGuard
 {
-    private const KEY = 'sms:3piroga:reservations';
+    public static function key(string $suffix): string
+    {
+        return 'sms:'.config('project.name').':'.$suffix;
+    }
 
     public function authorize(Request $request, string $phone, string $type): void
     {
-        if (config('project.name') !== '3piroga') {
-            return;
-        }
-
         $ip = (string) $request->ip();
-        $key = 'sms:3piroga:attempts:'.$ip;
+        $key = self::key('attempts:').$ip;
         if (RateLimiter::hit($key, 60) > 10) {
             $this->deny($request, $phone, $type, 'ip_requests');
         }
@@ -32,9 +31,9 @@ class SmsGuard
             $this->deny($request, $phone, $type, 'turnstile');
         }
 
-        $reason = Cache::lock(self::KEY.':lock', 10)->block(2, function () use ($phone, $ip) {
+        $reason = Cache::lock(self::key('reservations').':lock', 10)->block(2, function () use ($phone, $ip) {
             $now = now()->timestamp;
-            $day = collect(Cache::get(self::KEY, []))->where('time', '>', $now - 86400)->values();
+            $day = collect(Cache::get(self::key('reservations'), []))->where('time', '>', $now - 86400)->values();
             $hour = $day->where('time', '>', $now - 3600);
             $source = $hour->whereStrict('ip', $ip);
             $target = $day->whereStrict('phone', $phone);
@@ -53,7 +52,7 @@ class SmsGuard
             if (! $reason) {
                 // Reserve before dispatch. A provider timeout may still mean a paid SMS.
                 $day->push(['time' => $now, 'phone' => $phone, 'ip' => $ip]);
-                abort_unless(Cache::put(self::KEY, $day->all(), 86400), 503);
+                abort_unless(Cache::put(self::key('reservations'), $day->all(), 86400), 503);
             }
 
             return $reason;
@@ -97,8 +96,8 @@ class SmsGuard
     private function deny(Request $request, string $phone, string $type, string $reason): never
     {
         // Bound log writes even if a bot rotates numbers without solving the challenge.
-        if (RateLimiter::hit('sms:3piroga:logs:'.$request->ip(), 60) <= 10
-            && RateLimiter::hit('sms:3piroga:logs', 60) <= 100) {
+        if (RateLimiter::hit(self::key('logs:').$request->ip(), 60) <= 10
+            && RateLimiter::hit(self::key('logs'), 60) <= 100) {
             SmsLog::create([
                 'phone' => $phone, 'normalized_phone' => $phone, 'message_type' => $type,
                 'channel' => 'esputnik', 'provider_status' => 'BLOCKED', 'success' => false,
@@ -108,16 +107,17 @@ class SmsGuard
         }
 
         $global = str_starts_with($reason, 'global_');
-        if (($global || RateLimiter::hit('sms:3piroga:denials', 600) >= 5)
-            && Cache::add('sms:3piroga:alert:'.($global ? $reason : 'abuse'), true, 3600)) {
-            Log::warning('3piroga SMS protection', ['reason' => $reason]);
-            app()->terminating(static function () use ($reason) {
+        if (($global || RateLimiter::hit(self::key('denials'), 600) >= 5)
+            && Cache::add(self::key('alert:').($global ? $reason : 'abuse'), true, 3600)) {
+            $project = config('project.name');
+            Log::warning('SMS protection', ['project' => $project, 'reason' => $reason]);
+            app()->terminating(static function () use ($reason, $project) {
                 try {
                     $email = config('services.sms.alert_email');
                     $recipients = $email ? [$email] : User::role('super_admin')->whereNotNull('email')->pluck('email');
                     foreach ($recipients as $to) {
-                        Mail::raw("3piroga: блокування SMS ($reason). Перевірте журнал SMS в адмінці.",
-                            fn ($message) => $message->to($to)->subject('3piroga — захист SMS'));
+                        Mail::raw("{$project}: блокування SMS ($reason). Перевірте журнал SMS в адмінці.",
+                            fn ($message) => $message->to($to)->subject("{$project} — захист SMS"));
                     }
                 } catch (\Throwable $e) {
                     report($e);

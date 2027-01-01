@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Auth;
 use App\Http\Controllers\Controller;
 use App\Models\Shop\Client;
 use App\Services\Sms\EsputnikSms;
+use App\Services\Sms\SmsGuard;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Auth;
@@ -51,7 +52,7 @@ class PasswordResetSmsController extends Controller
 
         $ttl         = (int) env('PWD_RESET_SMS_TTL', 180);
         $resendAfter = (int) env('PWD_RESET_RESEND_AFTER', 60);
-        $key         = 'pwd:' . $digits;
+        $key         = SmsGuard::key('pwd:'.$digits);
         $lockKey     = $key . ':resend_lock';
 
         // 1) rate-limit: если лок уже есть — сразу ошибка
@@ -61,7 +62,7 @@ class PasswordResetSmsController extends Controller
             ]);
         }
 
-        app(\App\Services\Sms\SmsGuard::class)->authorize($r, $digits, 'password_reset');
+        app(SmsGuard::class)->authorize($r, $digits, 'password_reset');
 
         // 2) берём существующее состояние (чтобы не потерять attempts при переотправке)
         $state = Cache::get($key, []);
@@ -138,7 +139,7 @@ class PasswordResetSmsController extends Controller
             'code.digits'    => st('auth.enter4', 'Введіть 4 цифри'),
         ]);
 
-        $key   = 'pwd:'.$data['phone']; // ключ для коду «забули пароль»
+        $key   = SmsGuard::key('pwd:'.$data['phone']); // ключ для коду «забули пароль»
         $state = Cache::get($key);
 
         if (!$state) {

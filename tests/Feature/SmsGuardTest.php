@@ -85,8 +85,24 @@ class SmsGuardTest extends TestCase
         Http::assertNothingSent();
         $this->assertSame('turnstile', $this->attempt(token: 'invalid'));
         config(['project.name' => 'duxi']);
-        $this->assertNull($this->attempt(token: ''));
+        $this->assertSame('turnstile', $this->attempt(token: ''));
         Http::assertSentCount(1);
+    }
+
+    public function test_projects_do_not_share_limits_or_codes(): void
+    {
+        config(['services.sms.daily_limit' => 1]);
+        $firstKey = SmsGuard::key('login_sms:380500000001');
+        $this->assertNull($this->attempt());
+        $this->assertSame('global_day', $this->attempt(2));
+        config(['project.name' => 'duxi']);
+        $this->assertNotSame($firstKey, SmsGuard::key('login_sms:380500000001'));
+        $this->assertNull($this->attempt());
+        $this->assertSame('global_day', $this->attempt(2));
+        config(['project.name' => 'another', 'services.sms.daily_limit' => 2]);
+        $this->assertNull($this->attempt());
+        $this->assertNull($this->attempt(2));
+        $this->assertSame('global_day', $this->attempt(3));
     }
 
     public function test_alerts_are_deduplicated(): void

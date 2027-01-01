@@ -1,5 +1,9 @@
 <?php
 
+// Project overrides take precedence over the deployment's defaults.
+$projectPrefix = strtoupper(str_replace('-', '_', env('APP_PROJECT', '3piroga'))).'_';
+$projectEnv = static fn (string $key, mixed $default = null) => env($projectPrefix.$key, env($key, $default));
+
 return [
 
     /*
@@ -22,9 +26,9 @@ return [
 
 
     'sms' => [
-        'hourly_limit' => (int) env('SMS_HOURLY_LIMIT', 30),
-        'daily_limit' => (int) env('SMS_DAILY_LIMIT', 150),
-        'alert_email' => env('SMS_ALERT_EMAIL'),
+        'hourly_limit' => (int) $projectEnv('SMS_HOURLY_LIMIT', 30),
+        'daily_limit' => (int) $projectEnv('SMS_DAILY_LIMIT', 150),
+        'alert_email' => $projectEnv('SMS_ALERT_EMAIL'),
         'fake'      => env('SMS_FAKE', env('APP_ENV') === 'local'),
         'test_code' => env('SMS_TEST_CODE', '1234'),
     ],
@@ -93,9 +97,9 @@ return [
     ],
 
     'turnstile' => [
-        'enabled' => (bool) env('TURNSTILE_ENABLED', false),
-        'site_key' => env('TURNSTILE_SITE_KEY'),
-        'secret_key' => env('TURNSTILE_SECRET_KEY'),
+        'enabled' => (bool) $projectEnv('TURNSTILE_ENABLED', false),
+        'site_key' => $projectEnv('TURNSTILE_SITE_KEY'),
+        'secret_key' => $projectEnv('TURNSTILE_SECRET_KEY'),
     ],
 
     'binotel' => [

@@ -17,6 +17,7 @@ use App\Models\Shop\Order;
 use App\Models\Shop\OrderItem;
 use App\Services\LiqPayService;
 use App\Services\Sms\EsputnikSms;
+use App\Services\Sms\SmsGuard;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -992,13 +993,13 @@ class ClientAuthController extends Controller
         // 4) кладём payload у cache на TTL і надсилаємо SMS
         $ttl         = (int) env('ESPUTNIK_SMS_TTL', 180);
         $resendAfter = (int) env('ESPUTNIK_SMS_RESEND_AFTER', 60);
-        $key         = 'reg:'.$digits;
+        $key         = SmsGuard::key('reg:'.$digits);
 
         if (Cache::has($key.':resend_lock')) {
             throw ValidationException::withMessages(['phone' => 'Повторна відправка поки недоступна.']);
         }
 
-        app(\App\Services\Sms\SmsGuard::class)->authorize($r, $digits, 'register');
+        app(SmsGuard::class)->authorize($r, $digits, 'register');
 
         $code = random_int(1000,9999);
 
@@ -1053,7 +1054,7 @@ class ClientAuthController extends Controller
             'code'  => ['required','digits:4'],
         ]);
 
-        $key   = 'reg:'.$data['phone'];
+        $key   = SmsGuard::key('reg:'.$data['phone']);
         $state = Cache::get($key);
 
         if (!$state) {
@@ -1205,7 +1206,7 @@ class ClientAuthController extends Controller
             ]
         );
 
-        app(\App\Services\Sms\SmsGuard::class)->authorize($r, $digits, 'login');
+        app(SmsGuard::class)->authorize($r, $digits, 'login');
 
         // 3) Проверяем, существует ли пользователь
         $candidates = array_unique([
@@ -1234,7 +1235,7 @@ class ClientAuthController extends Controller
         // 4) Отправка SMS кода
         $ttl         = (int) env('ESPUTNIK_SMS_TTL', 180);
         $resendAfter = (int) env('ESPUTNIK_SMS_RESEND_AFTER', 60);
-        $key         = 'login_sms:' . $digits;
+        $key         = SmsGuard::key('login_sms:'.$digits);
 
         if (Cache::has($key . ':resend_lock')) {
             return response()->json([
@@ -1297,7 +1298,7 @@ class ClientAuthController extends Controller
             'code.digits'    => 'Введіть 4 цифри',
         ]);
 
-        $key   = 'login_sms:' . $data['phone'];
+        $key   = SmsGuard::key('login_sms:'.$data['phone']);
         $state = Cache::get($key);
 
         if (!$state) {

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Auth;
 use App\Http\Controllers\Controller;
 use App\Models\Shop\Client;
 use App\Services\Sms\EsputnikSms;
+use App\Services\Sms\SmsGuard;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -65,7 +66,7 @@ class PhoneRegisterController extends Controller
 
         $ttl         = (int) config('services.sms.ttl', 180);
         $resendAfter = (int) config('services.sms.resend_in', 60);
-        $key         = 'reg:' . $digits;
+        $key         = SmsGuard::key('reg:'.$digits);
         $lockKey     = $key . ':resend_lock';
 
         // 1) если стоит лок — запрещаем повторную отправку
@@ -76,7 +77,7 @@ class PhoneRegisterController extends Controller
             ], 422);
         }
 
-        app(\App\Services\Sms\SmsGuard::class)->authorize($r, $digits, 'register');
+        app(SmsGuard::class)->authorize($r, $digits, 'register');
 
         // 2) готовим код и пейлоад
         $state    = Cache::get($key, []);
@@ -153,7 +154,7 @@ class PhoneRegisterController extends Controller
             'code.digits'    => st('auth.enter4', 'Введіть 4 цифри'),
         ]);
 
-        $key   = 'reg:' . $digits;
+        $key   = SmsGuard::key('reg:'.$digits);
         $state = Cache::get($key);
         if (!$state) {
             return response()->json([
