@@ -23,7 +23,15 @@ class ViewSmsLog extends ViewRecord
                     TextEntry::make('normalized_phone')->label('Телефон'),
                     TextEntry::make('client.name')->label('Клієнт')->placeholder('—'),
                     TextEntry::make('context.ip')->label('IP')->placeholder('—')->copyable(),
-                    TextEntry::make('ip_network.country')->label('Країна IP')->placeholder('—'),
+                    TextEntry::make('ip_network.country')->label('Країна IP')
+                        ->placeholder(static function (SmsLog $record): string {
+                            if (blank($record->context['ip'] ?? null)) {
+                                return 'IP не записано';
+                            }
+
+                            return app(\App\Services\Sms\SmsIpDirectory::class)->available()
+                                ? 'Мережу не знайдено' : 'Довідник IP недоступний';
+                        }),
                     TextEntry::make('ip_network.network')->label('Оператор мережі')->placeholder('—'),
                     TextEntry::make('context.blocked_reason')->label('Причина блокування')->placeholder('—'),
                     TextEntry::make('context.user_agent')->label('User-Agent')->placeholder('—')->columnSpanFull(),

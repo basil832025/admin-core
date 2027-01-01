@@ -38,7 +38,7 @@ class SmsProtection extends Widget
             ->distinct()->count('context->ip');
         $price = max(0, (float) config('services.sms.unit_price'));
         $total = array_sum($hours);
-        $directory = is_readable(app(SmsIpDirectory::class)->path());
+        $directory = app(SmsIpDirectory::class)->available();
 
         return compact('start', 'total', 'hours', 'ips', 'top', 'price', 'directory');
     }

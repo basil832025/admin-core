@@ -38,6 +38,24 @@ class SmsProtectionTest extends TestCase
             ->assertSee('5,00 грн')->assertSee('09:00 · 2');
     }
 
+    public function test_midpoint_at_start_of_range_is_not_skipped(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'asn');
+        try {
+            $first = "130.49.75.0\t130.49.75.255\t44559\tCY\t";
+            $last = "130.49.76.0\t130.49.79.255\t35830\tZA\tFast Servers\n";
+            file_put_contents($path, str_pad($first, strlen($last) - 1, 'x')."\n".$last);
+            $this->mock(SmsIpDirectory::class)->shouldReceive('path')->andReturn($path);
+            $record = new SmsLog(['context' => ['ip' => '130.49.79.24']]);
+            $page = new \App\Filament\Resources\Shop\SmsLogResource\Pages\ViewSmsLog();
+            $list = $page->infolist(\Filament\Infolists\Infolist::make($page)->name('infolist')->record($record));
+            $this->assertStringContainsString('(ZA)', $list->getComponent('ip_network.country')->toHtml());
+            $this->assertStringContainsString('AS35830', $list->getComponent('ip_network.network')->toHtml());
+        } finally {
+            unlink($path);
+        }
+    }
+
     public function test_local_ip_ranges(): void
     {
         $path = tempnam(sys_get_temp_dir(), 'asn');

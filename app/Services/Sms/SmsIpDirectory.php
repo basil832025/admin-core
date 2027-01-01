@@ -13,6 +13,11 @@ class SmsIpDirectory
         return storage_path('app/private/ip2asn-combined.tsv');
     }
 
+    public function available(): bool
+    {
+        return is_readable($this->path()) && filesize($this->path()) > 0;
+    }
+
     public function update(): void
     {
         $path = $this->path();
@@ -58,7 +63,8 @@ class SmsIpDirectory
             $hi = fstat($file)['size'];
             while ($lo < $hi) {
                 $mid = intdiv($lo + $hi, 2);
-                fseek($file, $mid);
+                // Read the preceding newline when the midpoint is already a row boundary.
+                fseek($file, $mid === $lo ? $lo : $mid - 1);
                 if ($mid !== $lo) {
                     fgets($file); // Skip the partial line.
                 }
