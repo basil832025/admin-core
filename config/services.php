@@ -29,7 +29,6 @@ return [
         'unit_price' => (float) $projectEnv('SMS_UNIT_PRICE_UAH', 1.41),
         'hourly_limit' => (int) $projectEnv('SMS_HOURLY_LIMIT', 30),
         'daily_limit' => (int) $projectEnv('SMS_DAILY_LIMIT', 150),
-        'alert_email' => $projectEnv('SMS_ALERT_EMAIL'),
         'fake'      => env('SMS_FAKE', env('APP_ENV') === 'local'),
         'test_code' => env('SMS_TEST_CODE', '1234'),
     ],

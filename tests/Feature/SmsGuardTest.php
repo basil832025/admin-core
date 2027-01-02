@@ -105,13 +105,16 @@ class SmsGuardTest extends TestCase
         $this->assertSame('global_day', $this->attempt(3));
     }
 
-    public function test_alerts_are_deduplicated(): void
+    public function test_repeated_blocks_and_global_limits_do_not_send_email(): void
     {
         Mail::swap($mailer = \Mockery::mock());
-        $mailer->shouldReceive('raw')->once()->andReturnNull();
+        $mailer->shouldReceive('raw')->never();
         foreach (range(1, 7) as $i) {
             $this->assertSame('turnstile', $this->attempt(token: ''));
         }
+        config(['services.sms.daily_limit' => 0]);
+        $this->assertSame('global_day', $this->attempt(2, 2));
+        $this->assertSame(8, SmsLog::where('provider_status', 'BLOCKED')->count());
         app()->terminate();
     }
 }

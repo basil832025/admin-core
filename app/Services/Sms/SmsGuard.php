@@ -3,13 +3,11 @@
 namespace App\Services\Sms;
 
 use App\Models\Shop\SmsLog;
-use App\Models\User;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\RateLimiter;
 
 class SmsGuard
@@ -111,18 +109,6 @@ class SmsGuard
             && Cache::add(self::key('alert:').($global ? $reason : 'abuse'), true, 3600)) {
             $project = config('project.name');
             Log::warning('SMS protection', ['project' => $project, 'reason' => $reason]);
-            app()->terminating(static function () use ($reason, $project) {
-                try {
-                    $email = config('services.sms.alert_email');
-                    $recipients = $email ? [$email] : User::role('super_admin')->whereNotNull('email')->pluck('email');
-                    foreach ($recipients as $to) {
-                        Mail::raw("{$project}: блокування SMS ($reason). Перевірте журнал SMS в адмінці.",
-                            fn ($message) => $message->to($to)->subject("{$project} — захист SMS"));
-                    }
-                } catch (\Throwable $e) {
-                    report($e);
-                }
-            });
         }
 
         $captcha = $reason === 'turnstile';

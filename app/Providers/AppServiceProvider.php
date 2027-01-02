@@ -63,7 +63,10 @@ class AppServiceProvider extends ServiceProvider
         KitchenTicket::observe(KitchenTicketObserver::class);
         // один аккуратный вызов
         FrontView::register();
-        Blade::anonymousComponentPath(resource_path('views/front/' . config('project.theme', '3piroga') . '/components'));
+        $components = resource_path('views/front/' . config('project.theme', '3piroga') . '/components');
+        if (is_dir($components)) {
+            Blade::anonymousComponentPath($components);
+        }
         Event::listen(Login::class, [SyncFavoritesOnLogin::class, 'handle']);
 
     }
