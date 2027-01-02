@@ -2,7 +2,7 @@
 
 namespace App\Filament\Resources\Shop\SmsLogResource\Pages;
 
-use App\Filament\Resources\Shop\SmsBlockedIpResource;
+use App\Filament\Resources\Shop\HasSmsNavigation;
 use App\Filament\Resources\Shop\SmsLogResource;
 use App\Services\Sms\SmsIpDirectory;
 use Filament\Actions\Action;
@@ -12,15 +12,13 @@ use Filament\Resources\Pages\ListRecords;
 
 class ListSmsLogs extends ListRecords
 {
+    use HasSmsNavigation;
+
     protected static string $resource = SmsLogResource::class;
 
     protected function getHeaderActions(): array
     {
         return [
-            Action::make('blockedIps')->label('Заблоковані IP SMS')
-                ->icon('heroicon-o-shield-exclamation')
-                ->visible(fn () => SmsBlockedIpResource::canViewAny())
-                ->url(fn () => SmsBlockedIpResource::getUrl()),
             Action::make('downloadIpDirectory')
                 ->label('Завантажити довідник IP')
                 ->icon('heroicon-o-arrow-down-tray')

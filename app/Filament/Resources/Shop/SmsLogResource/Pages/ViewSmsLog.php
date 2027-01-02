@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Shop\SmsLogResource\Pages;
 
+use App\Filament\Resources\Shop\HasSmsNavigation;
 use App\Filament\Resources\Shop\SmsLogResource;
 use App\Models\Shop\SmsLog;
 use Filament\Infolists\Components\Section;
@@ -11,6 +12,8 @@ use Filament\Resources\Pages\ViewRecord;
 
 class ViewSmsLog extends ViewRecord
 {
+    use HasSmsNavigation;
+
     protected static string $resource = SmsLogResource::class;
 
     public function infolist(Infolist $infolist): Infolist
