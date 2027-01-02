@@ -2,7 +2,9 @@
 
 namespace App\Services\Sms;
 
+use App\Models\Shop\SmsBlockedIp;
 use App\Models\Shop\SmsLog;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -20,13 +22,17 @@ class SmsGuard
     public function authorize(Request $request, string $phone, string $type): void
     {
         $ip = (string) $request->ip();
+        if (SmsBlockedIp::rejectRepeat($ip, $phone)) {
+            $this->reject('blocked_ip');
+        }
+
         $key = self::key('attempts:').$ip;
         if (RateLimiter::hit($key, 60) > 10) {
             $this->deny($request, $phone, $type, 'ip_requests');
         }
 
-        if (! $this->verified($request)) {
-            $this->deny($request, $phone, $type, 'turnstile');
+        if ($failure = $this->verificationFailure($request)) {
+            $this->deny($request, $phone, $type, $failure);
         }
 
         $reason = Cache::lock(self::key('reservations').':lock', 10)->block(2, function () use ($phone, $ip) {
@@ -63,12 +69,15 @@ class SmsGuard
         $request->attributes->set('sms_audit', $this->audit($request));
     }
 
-    private function verified(Request $request): bool
+    private function verificationFailure(Request $request): ?string
     {
         $token = $request->header('X-SMS-Turnstile');
         $secret = config('services.turnstile.secret_key');
-        if (! $secret || ! $token || strlen($token) > 2048) {
-            return false;
+        if (! $secret) {
+            return 'turnstile_unavailable';
+        }
+        if (! $token || strlen($token) > 2048) {
+            return 'turnstile';
         }
 
         try {
@@ -78,12 +87,57 @@ class SmsGuard
                 'remoteip' => $request->ip(),
             ]);
 
-            return $response->successful() && $response->json('success') === true
-                && $response->json('action') === 'sms'
-                && $response->json('hostname') === $request->getHost();
+            if (! $response->successful() || ! is_bool($response->json('success'))
+                || array_intersect((array) $response->json('error-codes'), ['internal-error', 'invalid-input-secret', 'missing-input-secret', 'bad-request'])) {
+                return 'turnstile_unavailable';
+            }
+            if (! $response->json('success')) {
+                return in_array('timeout-or-duplicate', (array) $response->json('error-codes'), true)
+                    ? 'turnstile_expired' : 'turnstile';
+            }
+
+            return $response->json('action') === 'sms' && $response->json('hostname') === $request->getHost()
+                ? null : 'turnstile_mismatch';
         } catch (\Illuminate\Http\Client\ConnectionException) {
-            return false;
+            return 'turnstile_unavailable';
         }
+    }
+
+    private function logBlock(Request $request, string $phone, string $type, string $reason): void
+    {
+        $ip = (string) $request->ip();
+        $log = [
+            'phone' => $phone, 'normalized_phone' => $phone, 'message_type' => $type,
+            'channel' => 'esputnik', 'provider_status' => 'BLOCKED', 'success' => false,
+            'context' => $this->audit($request) + ['blocked_reason' => $reason],
+            'error_message' => $reason,
+        ];
+        $sourceViolation = in_array($reason, ['turnstile', 'ip_requests', 'ip_hour', 'ip_phones'], true);
+        $network = $sourceViolation && SmsBlockedIp::installed() ? SmsIpDirectory::lookup($ip) : null;
+        if (! $network || $network['country'] === 'UA' || ! preg_match('/^[A-Z]{2}$/', $network['country'])
+            || in_array($network['country'], ['ZZ', 'XX', 'EU', 'AP'], true)) {
+            SmsLog::create($log);
+
+            return;
+        }
+
+        DB::transaction(function () use ($ip, $phone, $network, $reason, $log) {
+            // A unique IP and row lock serialize simultaneous first failures.
+            $entry = SmsBlockedIp::query()->lockForUpdate()->firstOrCreate(['ip' => $ip], [
+                ...$network, 'reason' => $reason, 'last_phone' => $phone, 'last_blocked_at' => now(),
+            ]);
+            if (! $entry->wasRecentlyCreated && ! $entry->released_at) {
+                $entry->countRepeat($phone);
+
+                return;
+            }
+            if ($entry->released_at) {
+                $entry->released_at = null;
+                $entry->blocks++;
+                $entry->fill([...$network, 'reason' => $reason, 'last_phone' => $phone, 'last_blocked_at' => now()])->save();
+            }
+            SmsLog::create($log);
+        }, 3);
     }
 
     private function audit(Request $request): array
@@ -96,12 +150,7 @@ class SmsGuard
         // Bound log writes even if a bot rotates numbers without solving the challenge.
         if (RateLimiter::hit(self::key('logs:').$request->ip(), 60) <= 10
             && RateLimiter::hit(self::key('logs'), 60) <= 100) {
-            SmsLog::create([
-                'phone' => $phone, 'normalized_phone' => $phone, 'message_type' => $type,
-                'channel' => 'esputnik', 'provider_status' => 'BLOCKED', 'success' => false,
-                'context' => $this->audit($request) + ['blocked_reason' => $reason],
-                'error_message' => $reason,
-            ]);
+            $this->logBlock($request, $phone, $type, $reason);
         }
 
         $global = str_starts_with($reason, 'global_');
@@ -111,7 +160,12 @@ class SmsGuard
             Log::warning('SMS protection', ['project' => $project, 'reason' => $reason]);
         }
 
-        $captcha = $reason === 'turnstile';
+        $this->reject($reason);
+    }
+
+    private function reject(string $reason): never
+    {
+        $captcha = str_starts_with($reason, 'turnstile');
         throw new HttpResponseException(response()->json([
             'ok' => false,
             'message' => $captcha ? 'Не вдалося пройти перевірку. Спробуйте ще раз.' : 'Ліміт SMS вичерпано. Спробуйте пізніше.',

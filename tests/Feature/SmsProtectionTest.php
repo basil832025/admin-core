@@ -3,13 +3,79 @@
 namespace Tests\Feature;
 
 use App\Filament\Resources\Shop\SmsLogResource\Widgets\SmsProtection;
+use App\Models\Shop\SmsBlockedIp;
 use App\Models\Shop\SmsLog;
+use App\Services\Sms\SmsGuard;
+use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Http;
 use App\Services\Sms\SmsIpDirectory;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class SmsProtectionTest extends TestCase
 {
+    public function test_foreign_ip_is_logged_once_and_repeats_are_counted_across_phones(): void
+    {
+        config(['database.default' => 'blocks', 'cache.default' => 'array', 'cache.limiter' => 'array',
+            'database.connections.blocks' => ['driver' => 'sqlite', 'database' => ':memory:'],
+            'services.turnstile.secret_key' => 'test', 'logging.default' => 'null']);
+        DB::statement('create table bs_sms_logs (id integer primary key, phone, normalized_phone text, message_type, channel, provider_status, success, context, error_message, created_at, updated_at)');
+        DB::statement('create table bs_sms_blocked_ips (id integer primary key, ip text unique, country, network, reason,
+            last_phone, blocks integer default 1, last_blocked_at, released_at, daily_repeats, created_at, updated_at)');
+        Http::preventStrayRequests();
+        Http::fake(['challenges.cloudflare.com/*' => Http::response([], 503)]);
+        $path = tempnam(sys_get_temp_dir(), 'asn');
+        try {
+            file_put_contents($path, "1.1.1.0\t1.1.1.255\t1\tUA\tLocal\n8.8.8.0\t8.8.8.255\t2\tZA\tRemote\n");
+            $this->partialMock(SmsIpDirectory::class)->shouldReceive('path')->andReturn($path);
+            $attempt = function ($ip, $phone, $token = '') {
+                $request = Request::create('https://example.test/', 'POST', [], [], [], [
+                    'REMOTE_ADDR' => $ip, 'HTTP_X_SMS_TURNSTILE' => $token,
+                ]);
+                try {
+                    app(SmsGuard::class)->authorize($request, $phone, 'login');
+                    $this->fail('Expected SMS refusal');
+                } catch (HttpResponseException $e) {
+                    return $e->getResponse()->status();
+                }
+            };
+            $this->travelTo(today()->setTime(12, 0));
+            $this->assertSame(422, $attempt('8.8.8.8', '111'));
+            $this->assertSame(429, $attempt('8.8.8.8', '222', 'valid'));
+            $this->assertSame(429, $attempt('8.8.8.8', '222'));
+            Http::assertNothingSent();
+            $this->assertSame(1, SmsLog::count());
+            $entry = SmsBlockedIp::sole();
+            $this->assertSame('ZA', $entry->country);
+            $this->assertSame(3, $entry->blocks);
+            $this->assertSame('222', $entry->last_phone);
+            $stats = (new TestSmsWidget())->getViewData();
+            $this->assertSame(3, $stats['hours'][12]);
+            $this->assertSame(1, $stats['ips']);
+            $this->assertSame('222', $stats['top']->first()->normalized_phone);
+
+            $this->travel(1)->day();
+            $this->assertSame(429, $attempt('8.8.8.8', '333'));
+            $stats = (new TestSmsWidget())->getViewData();
+            $this->assertSame(1, $stats['total']);
+            $this->assertSame(1, $stats['ips']);
+            $entry->released_at = now();
+            $entry->save();
+            $this->assertSame(422, $attempt('8.8.8.8', '333', 'test'));
+            Http::assertSentCount(1);
+            $this->assertNotNull($entry->fresh()->released_at);
+            foreach (['1.1.1.1', '9.9.9.9'] as $ip) {
+                $this->assertSame(422, $attempt($ip, '111'));
+                $this->assertSame(422, $attempt($ip, '111'));
+            }
+            $this->assertSame(1, SmsBlockedIp::count());
+            $this->assertSame(6, SmsLog::count());
+        } finally {
+            unlink($path);
+        }
+    }
+
     public function test_daily_stats_and_chart(): void
     {
         config(['database.default' => 'sms_stats', 'services.sms.unit_price' => 1.25,

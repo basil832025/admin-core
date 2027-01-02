@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Shop\SmsLogResource\Widgets;
 
 use App\Filament\Resources\Shop\SmsLogResource;
+use App\Models\Shop\SmsBlockedIp;
 use App\Models\Shop\SmsLog;
 use App\Services\Sms\SmsIpDirectory;
 use Filament\Widgets\Widget;
@@ -32,10 +33,30 @@ class SmsProtection extends Widget
             $hours[] = (int) $hourly->get(sprintf('%02d', $hour), 0);
         }
 
-        $top = (clone $blocked)->selectRaw('normalized_phone, count(*) as total')
-            ->groupBy('normalized_phone')->orderByDesc('total')->orderBy('normalized_phone')->limit(5)->get();
-        $ips = (clone $blocked)->whereNotNull('context->ip')->where('context->ip', '!=', '')
-            ->distinct()->count('context->ip');
+        $phones = (clone $blocked)->selectRaw('normalized_phone, count(*) as total')
+            ->groupBy('normalized_phone')->pluck('total', 'normalized_phone');
+        $sources = (clone $blocked)->whereNotNull('context->ip')->where('context->ip', '!=', '')
+            ->distinct()->pluck('context->ip as ip')->flip();
+        if (SmsBlockedIp::installed()) {
+            $entries = SmsBlockedIp::where('last_blocked_at', '>=', $start)
+                ->whereNotNull('daily_repeats')->select('ip', 'daily_repeats')->cursor();
+            foreach ($entries as $entry) {
+                $daily = $entry->daily_repeats;
+                if ($daily['date'] !== $start->toDateString()) {
+                    continue;
+                }
+                $sources->put($entry->ip, true);
+                foreach ($daily['hours'] as $hour => $hits) {
+                    $hours[$hour] += $hits;
+                }
+                foreach ($daily['phones'] as $phone => $hits) {
+                    $phones->put($phone, $phones->get($phone, 0) + $hits);
+                }
+            }
+        }
+        $ips = $sources->count();
+        $top = $phones->sortKeys()->sortDesc()->take(5)->map(fn ($hits, $phone) =>
+            (object) ['normalized_phone' => (string) $phone, 'total' => $hits]);
         $price = max(0, (float) config('services.sms.unit_price'));
         $total = array_sum($hours);
         $directory = app(SmsIpDirectory::class)->available();
